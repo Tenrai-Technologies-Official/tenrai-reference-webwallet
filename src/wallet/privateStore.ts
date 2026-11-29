@@ -6,7 +6,7 @@ const TABLE = "records";
 const MARK_KEY = "tenrai-reference-private-mark";
 type StoreOwner = Parameters<NonNullable<WalletOptions["privateStore"]>>[0];
 // Pinned public roots: primitives/params/network.rs and config/development.traidag.json.
-export const MAINNET_CHAIN_ID = "8395f150390e8b3ac210696c2e095b09a219da031ed563f1a22664dbc31bfe571115fb8ef69d5bbc8250e6cb339489d1";
+export const MAINNET_CHAIN_ID = "b7bdd3aa3bf1bb86455abd4c400c8f075be3872e0d060b676739d81cf180a753afa55dfea559d495de7c60b9573a5577";
 export const DEVELOPMENT_CHAIN_ID = "dededededededededededededededededededededededededededededededededededededededededededededededede";
 
 function database(): Promise<IDBDatabase> {
