@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { orderActivity } from "../src/wallet/activity-order.ts";
 import { retainedPublicRows } from "../src/wallet/public-pending.ts";
 
 const ID = "ab".repeat(48);
@@ -24,4 +25,20 @@ test("display final/unknown metadata cannot overwrite the authoritative retained
 test("a committed direct-ACK phase stays distinct from uncertain retained frames", () => {
   const rows = retainedPublicRows([], [{ ...retained, needsReview: false }]);
   assert.equal(rows[0].needsReview, false); assert.equal(rows[0].transactionId, ID);
+});
+
+test("an older local compound follows newer activity", () => {
+  const compound = { key: "pending-compound", time: 2_700 };
+  const received = { key: "received", time: 2_800 };
+  const incoming = { key: "incoming", time: 3_500 };
+  assert.deepEqual(orderActivity([received], [compound, incoming]), [incoming, received, compound]);
+});
+
+test("untimed finalized rows keep their cut order until their time is known", () => {
+  const newest = { key: "newest", time: null };
+  const older = { key: "older", time: 2_000 };
+  const local = [{ key: "pending-b", time: 3_000 }, { key: "pending-a", time: 3_000 }];
+  assert.deepEqual(orderActivity([newest, older], local), [newest, local[1], local[0], older]);
+  const timed = { ...newest, time: 2_500 };
+  assert.deepEqual(orderActivity([timed, older], local), [local[1], local[0], timed, older]);
 });

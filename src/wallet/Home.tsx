@@ -10,6 +10,7 @@ import { Payloads } from "../components/payload.tsx";
 import { Amount, Badge, Stage, TxId } from "../components/values.tsx";
 import { addressUrl, cutUrl } from "../explorer.ts";
 import { count, dateTime, plural, shortAddress, trai, traiBrief } from "../format.ts";
+import { orderActivity } from "./activity-order.ts";
 import type { Parties } from "./history.ts";
 import { MultisigDialog } from "./MultisigDialog.tsx";
 import { NativeLocksDialog } from "./NativeLocksDialog.tsx";
@@ -35,6 +36,13 @@ const KIND_TITLES: Record<string, string> = {
 const STAKE_LABELS = new Set(["Stake", "Unstake", "Unbond", "Withdraw"]);
 
 const PAGE_ROWS = 10;
+
+interface ActivityListItem {
+  key: string;
+  id?: string | null;
+  row: ReactNode;
+  time: number | null;
+}
 
 export function Home() {
   const { data, error, sent, arriving: all, dismiss, history,wallet } = useSession();
@@ -189,15 +197,30 @@ function Activity({
   const final = new Set(activity.map((entry) => entry.transactionId));
   const waiting = sent.filter((entry) => entry.needsReview || !final.has(entry.transactionId));
   const coming = arriving.filter((entry) => !final.has(entry.payment.transaction_id));
-  const rows = [
-    ...coming.map((entry) => ({ key: entry.payment.transaction_id, row: <IncomingRow entry={entry} /> })),
-    ...waiting.map((entry) => ({ key: `pending-${entry.transactionId}`, row: <SentRow entry={entry} height={height} onDismiss={onDismiss} /> })),
-    ...activity.map((entry, index) => ({ key: entry.transactionId ?? `output-${index}`, id: entry.transactionId, row: <ActivityRow entry={entry} /> })),
-  ];
+  const rows = orderActivity<ActivityListItem>(
+    activity.map((entry, index) => ({
+      key: entry.transactionId ?? `output-${index}`,
+      id: entry.transactionId,
+      time: entry.time,
+      row: <ActivityRow entry={entry} />,
+    })),
+    [
+      ...coming.map((entry) => ({
+        key: entry.payment.transaction_id,
+        time: entry.firstSeen,
+        row: <IncomingRow entry={entry} />,
+      })),
+      ...waiting.map((entry) => ({
+        key: `pending-${entry.transactionId}`,
+        time: entry.sentAt,
+        row: <SentRow entry={entry} height={height} onDismiss={onDismiss} />,
+      })),
+    ],
+  );
   return <Pages rows={rows} heldFrom={heldFrom} />;
 }
 
-function Pages({ rows, heldFrom }: { rows: { key: string; id?: string | null; row: ReactNode }[]; heldFrom: number }) {
+function Pages({ rows, heldFrom }: { rows: ActivityListItem[]; heldFrom: number }) {
   const { show } = useSession();
   const [page, setPage] = useState(0);
   const pages = Math.max(1, Math.ceil(rows.length / PAGE_ROWS));
