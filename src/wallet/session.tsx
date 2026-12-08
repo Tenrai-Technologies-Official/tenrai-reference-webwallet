@@ -159,6 +159,8 @@ export function SessionProvider({
   const [sent, setSent] = useState<Sent[]>(() => {
     return retainedPublicRows(unfinished(history), wallet.openTransfers());
   });
+  const latestSent = useRef(sent);
+  latestSent.current = sent;
   const [autoCompoundSetting, setAutoSetting] = useState<AutoCompound | null>(savedAutoCompound);
   const [autoError, setAutoError] = useState<string>();
   const setAutoCompound = useCallback((setting: AutoCompound | null) => {
@@ -326,7 +328,7 @@ export function SessionProvider({
             setError(undefined);
             void readPayloads();
             const listed = new Set(read.activity.map((entry) => entry.transactionId));
-            setSent((list) => retainedPublicRows(list.filter((entry) => entry.status?.lifecycle !== "finalized" && !listed.has(entry.transactionId)), wallet.openTransfers()));
+            setSent((list) => retainedPublicRows(list.filter((entry) => !listed.has(entry.transactionId)), wallet.openTransfers()));
             if (read.balance.indexedHeight < state.wanted && state.reads < INDEX_READS) {
               state.reads += 1;
               state.again = true;
@@ -381,20 +383,19 @@ export function SessionProvider({
     return () => clearInterval(timer);
   }, [refresh, wallet, issued]);
 
-  const height = data?.balance.indexedHeight;
   useEffect(() => {
-    // Keep tracking unknown transactions while the SDK can still retry them.
-    const open = sent.filter((entry) => (!entry.status || !isFinal(entry.status)) && (!entry.unknown || stillSending(entry, height)));
-    if (open.length === 0) {
-      return;
-    }
-    const asked = new Set(open.map((entry) => entry.transactionId));
-    const timer = setTimeout(
-      async () => {
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const read = async () => {
+      const height = latest.current?.balance.indexedHeight;
+      const open = latestSent.current.filter((entry) => (!entry.status || !isFinal(entry.status))
+        && (!entry.unknown || stillSending(entry, height)));
+      const delay = open.length > 0 && open.every((entry) => entry.unknown) ? UNKNOWN_STATUS_MILLIS : STATUS_MILLIS;
+      try {
+        if (!open.length) return;
+        const asked = new Set(open.map((entry) => entry.transactionId));
         const batch = await tenrai.transactions.statuses([...asked]).catch(() => undefined);
-        if (!batch) {
-          return;
-        }
+        if (!active || !batch) return;
         const updates = new Map(batch.statuses.map((status) => [status.transaction_id, status]));
         const unknown = new Set(batch.unknown);
         setSent((list) =>
@@ -411,11 +412,13 @@ export function SessionProvider({
         if (unknown.size > 0) {
           void wallet.resend(tenrai).catch(() => []);
         }
-      },
-      open.every((entry) => entry.unknown) ? UNKNOWN_STATUS_MILLIS : STATUS_MILLIS,
-    );
-    return () => clearTimeout(timer);
-  }, [sent, refresh, height, wallet]);
+      } finally {
+        if (active) timer = setTimeout(() => void read(), delay);
+      }
+    };
+    timer = setTimeout(() => void read(), STATUS_MILLIS);
+    return () => { active = false; clearTimeout(timer); };
+  }, [refresh, wallet]);
 
   useEffect(() => {
     const idleMillis = lockMinutes * 60_000;
@@ -480,54 +483,56 @@ export function SessionProvider({
   );
 
   const [arriving, setArriving] = useState<Arriving[]>([]);
+  const latestArriving = useRef(arriving);
+  latestArriving.current = arriving;
   const arrivingCount = useRef(0);
   useEffect(() => {
-    if (!data) {
-      return;
-    }
-    const listed = new Set(data.activity.map((entry) => entry.transactionId));
     let current = true;
+    let timer: ReturnType<typeof setTimeout>;
     const read = async () => {
-      const pending = await tenrai.mempool.pending(data.watched).catch(() => undefined);
-      if (!current || !pending) {
-        return;
+      try {
+        const data = latest.current;
+        if (!data?.watched.length) return;
+        const pending = await tenrai.mempool.pending(data.watched).catch(() => undefined);
+        if (!current || !pending) return;
+        const listed = new Set(latest.current?.activity.map((entry) => entry.transactionId));
+        const now = Date.now();
+        const ids = new Set(pending.entries.map((entry) => entry.transaction_id));
+        const retained = latestArriving.current.filter((entry) => !listed.has(entry.payment.transaction_id)
+          && now - entry.seenAt < ARRIVAL_GRACE_MILLIS);
+        const asked = new Set([...retained.filter((entry) => entry.lifecycle !== "finalized").map((entry) => entry.payment.transaction_id), ...ids]);
+        const stages = new Map<string, TransactionLifecycle>();
+        const requests = [...asked];
+        for (let start = 0; start < requests.length && current; start += 128) {
+          const batch = await tenrai.transactions.statuses(requests.slice(start, start + 128)).catch(() => undefined);
+          for (const status of batch?.statuses ?? []) stages.set(status.transaction_id, status.lifecycle);
+        }
+        if (!current) return;
+        setArriving((last) => {
+          const known = new Map(last.map((entry) => [entry.payment.transaction_id, entry]));
+          const fresh = pending.entries.map((payment) => ({
+            payment,
+            lifecycle: stages.get(payment.transaction_id) ?? known.get(payment.transaction_id)?.lifecycle ?? "processing" as const,
+            firstSeen: known.get(payment.transaction_id)?.firstSeen ?? now,
+            seenAt: now,
+          }));
+          const gone = retained.filter((entry) => !ids.has(entry.payment.transaction_id))
+            .map((entry) => ({ ...entry, lifecycle: stages.get(entry.payment.transaction_id) ?? entry.lifecycle }))
+            .filter((entry) => entry.lifecycle !== "processing" && entry.lifecycle !== "failed");
+          return [...fresh, ...gone].filter((entry) => !listed.has(entry.payment.transaction_id));
+        });
+        if ([...stages.values()].includes("finalized") || ids.size < arrivingCount.current) refresh();
+        arrivingCount.current = ids.size;
+      } finally {
+        if (current) timer = setTimeout(() => void read(), STATUS_MILLIS);
       }
-      const ids = pending.entries.map((entry) => entry.transaction_id);
-      const batch = ids.length > 0 ? await tenrai.transactions.statuses(ids).catch(() => undefined) : undefined;
-      if (!current) {
-        return;
-      }
-      const stages = new Map((batch?.statuses ?? []).map((status) => [status.transaction_id, status.lifecycle]));
-      const now = Date.now();
-      setArriving((last) => {
-        const known = new Map(last.map((entry) => [entry.payment.transaction_id, entry]));
-        const fresh = pending.entries.map((payment) => ({
-          payment,
-          lifecycle: stages.get(payment.transaction_id) ?? known.get(payment.transaction_id)?.lifecycle ?? "processing",
-          firstSeen: known.get(payment.transaction_id)?.firstSeen ?? now,
-          seenAt: now,
-        }));
-        const gone = last.filter(
-          (entry) =>
-            !ids.includes(entry.payment.transaction_id) &&
-            entry.lifecycle !== "processing" &&
-            entry.lifecycle !== "failed" &&
-            now - entry.seenAt < ARRIVAL_GRACE_MILLIS,
-        );
-        return [...fresh, ...gone].filter((entry) => !listed.has(entry.payment.transaction_id));
-      });
-      if ([...stages.values()].includes("finalized") || ids.length < arrivingCount.current) {
-        refresh();
-      }
-      arrivingCount.current = ids.length;
     };
     void read();
-    const timer = setInterval(read, STATUS_MILLIS);
     return () => {
       current = false;
       clearInterval(timer);
     };
-  }, [data, refresh]);
+  }, [wallet, refresh]);
 
   const dismiss = useCallback(
     (transactionId: string) => {
