@@ -7,6 +7,7 @@ import { problem } from "../problem.ts";
 import { readyToSend } from "../sync.ts";
 import { tenrai } from "../tenrai.ts";
 import { MAX_KEPT_FRAMES } from "./history.ts";
+import { type CoinWait, type Outgoing, nextOutgoing } from "./messengerQueue.ts";
 import type { MessengerStore } from "./messengerStore.ts";
 import { useSession } from "./session.tsx";
 
@@ -43,17 +44,6 @@ export interface ShownChat {
   messages: ShownMessage[];
   unread: number;
   last: ShownMessage | null;
-}
-
-interface Outgoing {
-  id: string;
-  kind: ChatMessage["kind"];
-  to: string | null;
-  request: string | null;
-  text: string;
-  created: number;
-  transactionId: string | null;
-  failed: string | null;
 }
 
 interface Messenger {
@@ -139,19 +129,6 @@ function queuedMessage(item: Outgoing, status: MessageStatus): ShownMessage {
     status: item.failed ? "failed" : status,
     error: item.failed,
   };
-}
-
-// A long reply waits for the accept frame to be sent.
-function ready(item: Outgoing, chats: Chat[], outbox: Outgoing[]): boolean {
-  if (item.kind === "request") {
-    return true;
-  }
-  const chat = chats.find((entry) => entry.request === item.request);
-  if (!chat || item.kind === "accept") {
-    return Boolean(chat);
-  }
-  const accepts = outbox.filter((entry) => entry.kind === "accept" && entry.request === item.request);
-  return !accepts.some((entry) => !entry.transactionId) && (Boolean(chat.chatId) || accepts.length > 0);
 }
 
 export function MessengerProvider({ onOpen, children }: { onOpen: () => void; children: ReactNode }) {
@@ -243,6 +220,7 @@ export function MessengerProvider({ onOpen, children }: { onOpen: () => void; ch
   }, [active, loadedAt, attempt, readChats]);
 
   const pumping = useRef(false);
+  const waitingForCoins = useRef(new WeakMap<Outgoing, CoinWait>());
   const retryTimer = useRef(0);
   const pump = useCallback(async () => {
     if (pumping.current || !active) {
@@ -251,13 +229,16 @@ export function MessengerProvider({ onOpen, children }: { onOpen: () => void; ch
     pumping.current = true;
     clearTimeout(retryTimer.current);
     const atoms = (transfer: PreparedTransfer) => -(transfer.amount + transfer.fee);
+    const pending = () => new Set(latestSent.current.filter((entry) => !entry.status || !isFinal(entry.status)).map((entry) => entry.transactionId));
     try {
       for (;;) {
         const list = latestChats.current;
-        const item = queue.current.find((entry) => !entry.transactionId && !entry.failed && ready(entry, list, queue.current));
+        const { item, retryAt } = nextOutgoing(queue.current, list, waitingForCoins.current, pending(), Date.now());
         if (!item) {
+          if (retryAt !== null) retryTimer.current = window.setTimeout(() => void pump(), Math.max(0, retryAt - Date.now()));
           return;
         }
+        waitingForCoins.current.delete(item);
         const chat = list.find((entry) => entry.request === item.request);
         // Send a message if another device already accepted the chat.
         if (item.kind === "accept" && chat?.chatId) {
@@ -286,11 +267,10 @@ export function MessengerProvider({ onOpen, children }: { onOpen: () => void; ch
             updateItem(item.id, { kind: item.kind, transactionId: lost.transactionId });
             continue;
           }
-          // Wait for finality to release the reserved inputs.
-          const busy = latestSent.current.some((entry) => !entry.status || !isFinal(entry.status));
-          if (failure instanceof TenraiWalletError && failure.code === "insufficient" && busy) {
-            retryTimer.current = window.setTimeout(() => void pump(), RETRY_MILLIS);
-            return;
+          const heldBy = failure instanceof TenraiWalletError && failure.code === "insufficient" ? pending() : null;
+          if (heldBy?.size) {
+            waitingForCoins.current.set(item, { heldBy, retryAt: Date.now() + RETRY_MILLIS });
+            continue;
           }
           updateItem(item.id, { failed: problem(failure) });
         }
@@ -302,7 +282,7 @@ export function MessengerProvider({ onOpen, children }: { onOpen: () => void; ch
 
   useEffect(() => {
     void pump();
-  }, [pump, chats, outbox]);
+  }, [pump, chats, outbox, sent]);
   useEffect(() => () => clearTimeout(retryTimer.current), []);
 
   const enqueue = useCallback(
