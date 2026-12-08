@@ -9,6 +9,9 @@ if (window.top !== window.self) throw new Error("the wallet does not run inside 
 
 warnInConsole();
 
+const progress = document.getElementById("wallet-startup")?.querySelector("progress");
+if (progress) progress.value = 1;
+
 createRoot(document.getElementById("root") as HTMLElement).render(
   <StrictMode>
     <ToastProvider>
