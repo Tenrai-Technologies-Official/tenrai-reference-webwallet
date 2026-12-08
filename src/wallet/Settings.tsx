@@ -736,6 +736,7 @@ function Scan() {
 
   const scan = async (event: FormEvent) => {
     event.preventDefault();
+    const rebuildCoinCache = (event.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "rebuild";
     const value = Number(depth.trim());
     if (!Number.isSafeInteger(value) || value < 1 || value > MAX_SCAN_DEPTH) {
       setError(`enter a whole number from 1 to ${MAX_SCAN_DEPTH}`);
@@ -744,10 +745,10 @@ function Scan() {
     setBusy(true);
     setError(undefined);
     try {
-      const used = await wallet.rescan(tenrai, { depth: value });
+      const used = await wallet.rescan(tenrai, { depth: value, rebuildCoinCache });
       saveAddresses(wallet);
       refresh();
-      notify(`Scan finished: ${lastUsed(used.receive, "receiving address")}, ${lastUsed(used.change, "change address")}.`);
+      notify(rebuildCoinCache ? "Balance cache rebuilt." : `Scan finished: ${lastUsed(used.receive, "receiving address")}, ${lastUsed(used.change, "change address")}.`);
     } catch (failure) {
       setError(problem(failure));
     } finally {
@@ -771,7 +772,11 @@ function Scan() {
           <button type="submit" className="btn btn--ghost" disabled={busy}>
             {busy ? "Scanning…" : "Scan"}
           </button>
+          <button type="submit" value="rebuild" className="btn btn--ghost" disabled={busy}>
+            Rebuild balance cache
+          </button>
         </div>
+        <p className="note">Rebuilding reads current outputs again and keeps pending payments reserved.</p>
       </form>
     </article>
   );

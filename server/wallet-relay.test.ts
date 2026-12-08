@@ -101,3 +101,34 @@ test("the relay passes the routes the SDK's coins, sends, scan and staking take,
   }
   assert.equal(asked.length, 7);
 });
+
+test("the browser SDK receives the reason for an expired history range through the relay", async (t) => {
+  const upstream = new TenraiClient({
+    url: "http://upstream.invalid",
+    target: "node",
+    retries: 0,
+    fetch: async (input, options) => {
+      const request = await new Request(input, options).json();
+      assert.ok(request && typeof request === "object" && "addresses" in request);
+      assert.deepEqual(request.addresses, [{ address: OWNER, after_height: 3 }]);
+      return Response.json({
+        api_version: 1, code: "not_found", reason: "history_not_held", message: "the requested history is outside retention",
+      }, { status: 404 });
+    },
+  });
+  const app = express();
+  app.use(walletRelay(upstream), sendError);
+  const server = createServer(app);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.closeAllConnections();
+    return new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+  });
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const browser = new TenraiClient({ url: `http://127.0.0.1:${address.port}`, target: "api", retries: 0 });
+  await assert.rejects(browser.address.historyRanges([{ address: OWNER, after_height: 3 }], 40), {
+    status: 404, code: "not_found", reason: "history_not_held",
+  });
+});
