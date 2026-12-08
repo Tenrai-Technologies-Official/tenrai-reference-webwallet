@@ -82,6 +82,7 @@ interface Session {
   network: Network;
   history: History;
   data?: WalletData;
+  balance?: WalletBalance;
   error?: string;
   sent: Sent[];
   arriving: Arriving[];
@@ -151,6 +152,7 @@ export function SessionProvider({
   children: ReactNode;
 }) {
   const [data, setData] = useState<WalletData>();
+  const [firstBalance, setFirstBalance] = useState<WalletBalance>();
   const latest = useRef<WalletData | undefined>(undefined);
   latest.current = data;
   const [error, setError] = useState<string>();
@@ -311,7 +313,11 @@ export function SessionProvider({
           try {
             const limit = !loaded.current ? 200 : wide.current ? Math.min(history.keep, MAX_ACTIVITY_READ) : 40;
             wide.current = false;
-            const read = await load(wallet, history, issued, limit);
+            const read = await load(wallet, history, issued, limit, (balance) => {
+              if (state.open && !loaded.current) {
+                setFirstBalance(balance);
+              }
+            });
             if (!state.open) {
               break;
             }
@@ -552,6 +558,7 @@ export function SessionProvider({
         network,
         history,
         data,
+        balance: data?.balance ?? firstBalance,
         error,
         sent,
         arriving,
@@ -614,11 +621,21 @@ async function unchangedUpTo(data: WalletData, handed: string[]): Promise<number
   return upTo === Number.MAX_SAFE_INTEGER ? data.balance.indexedHeight : upTo;
 }
 
-async function load(wallet: Wallet, history: History, issued: number, limit: number): Promise<WalletData> {
+async function load(
+  wallet: Wallet,
+  history: History,
+  issued: number,
+  limit: number,
+  onBalance: (balance: WalletBalance) => void,
+): Promise<WalletData> {
   await wallet.resend(tenrai).catch(() => []);
   // Keep cached history when the node cannot serve it. Read balances from coins.
   const [balance, activity, positions, storage] = await Promise.all([
-    wallet.balance(tenrai),
+    wallet.balance(tenrai).then((balance) => {
+      saveAddresses(wallet);
+      onBalance(balance);
+      return balance;
+    }),
     wallet.activity(tenrai, { limit }).catch(() => null),
     wallet.positions(tenrai),
     tenrai.node.storage().catch(() => null),

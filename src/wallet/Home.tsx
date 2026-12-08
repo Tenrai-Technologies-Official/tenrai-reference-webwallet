@@ -45,7 +45,7 @@ interface ActivityListItem {
 }
 
 export function Home() {
-  const { data, error, sent, arriving: all, dismiss, history,wallet } = useSession();
+  const { data, balance, error, sent, arriving: all, dismiss, history,wallet } = useSession();
   const outcomePage=useCallback((after?:string,limit=10)=>wallet.unknownPublicOutcomes({...(after===undefined?{}:{after}),limit}),[wallet]);
   const outcomeRead=useCallback((id:string)=>wallet.unknownPublicOutcome(id),[wallet]);
   const [dialog, setDialog] = useState<"send" | "receive" | "multisig" | "native-locks">();
@@ -54,7 +54,7 @@ export function Home() {
   const own = new Set(sent.map((entry) => entry.transactionId));
   const arriving = all.filter((entry) => !own.has(entry.payment.transaction_id));
   const incoming = arriving.flatMap((entry) => entry.payment.outputs).reduce((sum, output) => sum + BigInt(output.amount), 0n);
-  const height = data?.balance.indexedHeight;
+  const height = balance?.indexedHeight;
   const outgoing = sent
     .filter(
       (entry) =>
@@ -73,7 +73,7 @@ export function Home() {
     <div className="home">
       <article className="hero">
         <p className="eyebrow">Balance</p>
-        <p className="hero__amount">{data ? trai(data.balance.atoms) : "…"}</p>
+        <p className="hero__amount">{balance ? trai(balance.atoms) : "…"}</p>
         {privately.enabled && privately.available && (
           <p className="hero__sub">
             <button type="button" className="link" onClick={() => privately.open()}>
@@ -81,14 +81,14 @@ export function Home() {
             </button>
           </p>
         )}
-        <p className="hero__sub">{data ? `Final up to cut ${count(data.balance.indexedHeight)}` : "Reading the chain…"}</p>
+        <p className="hero__sub">{balance ? `Final up to cut ${count(balance.indexedHeight)}` : "Reading the chain…"}</p>
         <div className="hero__stats">
           <Stat label="Incoming" atoms={incoming} note="" />
           <Stat label="Outgoing" atoms={outgoing} note="sent, not final yet" />
           <Stat label="Staked" atoms={staked} note={leaving > 0n ? `${traiBrief(leaving)} unbonding` : plural(bonded.length, "position")} />
         </div>
         <div className="hero__actions">
-          <button type="button" className="btn btn--solid" onClick={() => setDialog("send")} disabled={!data}>
+          <button type="button" className="btn btn--solid" onClick={() => setDialog("send")} disabled={!balance}>
             <SendIcon />
             Send
           </button>

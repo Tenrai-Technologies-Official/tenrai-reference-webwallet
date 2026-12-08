@@ -14,10 +14,10 @@ export const REMIND_ABOVE = 25;
 
 /** Suggests a compound once a session when the wallet holds more than 25 outputs. */
 export function CompoundReminder() {
-  const { data, sent, autoCompound, remindCompound } = useSession();
+  const { balance, sent, autoCompound, remindCompound } = useSession();
   const [open, setOpen] = useState(false);
   const asked = useRef(false);
-  const due = !!data && data.balance.outputs > REMIND_ABOVE && data.balance.addresses.some((entry) => entry.outputs > 1);
+  const due = !!balance && balance.outputs > REMIND_ABOVE && balance.addresses.some((entry) => entry.outputs > 1);
   const compounding = sent.some(
     (entry) =>
       (entry.label === "Compound" || entry.label === "Automatic compound") &&
@@ -36,15 +36,18 @@ export function CompoundReminder() {
 }
 
 function Reminder({ onClose }: { onClose: () => void }) {
-  const { wallet, data, asks, track, salvage, setRemindCompound } = useSession();
+  const { wallet, balance, asks, track, salvage, setRemindCompound } = useSession();
   const notify = useToast();
   const [outputs, setOutputs] = useState<WalletOutput[]>();
   const [error, setError] = useState<string>();
   const [stop, setStop] = useState(false);
   const [confirming, setConfirming] = useState(false);
-  const loadedAt = data?.loadedAt;
+  const [showOutputs, setShowOutputs] = useState(false);
 
   useEffect(() => {
+    if (!showOutputs) {
+      return;
+    }
     let current = true;
     wallet.outputs(tenrai).then(
       (list) => current && setOutputs(list),
@@ -53,7 +56,7 @@ function Reminder({ onClose }: { onClose: () => void }) {
     return () => {
       current = false;
     };
-  }, [wallet, loadedAt]);
+  }, [wallet, showOutputs]);
 
   const close = () => {
     if (stop) {
@@ -92,7 +95,7 @@ function Reminder({ onClose }: { onClose: () => void }) {
         ]}
         note="Addresses are never mixed. Later transfers need fewer inputs and cost less."
         action="Compound"
-        password={asks(data?.balance.atoms ?? 0n)}
+        password={asks(balance?.atoms ?? 0n)}
         onConfirm={run}
         onClose={close}
       />
@@ -102,7 +105,7 @@ function Reminder({ onClose }: { onClose: () => void }) {
   return (
     <Dialog title="Time to compound" onClose={close}>
       <p className="note">
-        This wallet holds <strong>{count(data?.balance.outputs ?? 0)} outputs</strong>.
+        This wallet holds <strong>{count(balance?.outputs ?? 0)} outputs</strong>.
         A payment spends outputs as its inputs, at most 8 in one transaction, and every input adds to the fee. With this many,
         payments cost more, larger ones need several outputs merged first, and some fail until they are.
       </p>
@@ -111,7 +114,7 @@ function Reminder({ onClose }: { onClose: () => void }) {
         small fee per address, addresses are never mixed, and later payments are cheaper.
       </p>
       {outputs && <p className="note">Showing up to 256 largest available outputs. Consolidation runs in batches.</p>}
-      <div className="output-list">
+      {showOutputs ? <div className="output-list">
         {outputs ? (
           <table className="table">
             <thead>
@@ -138,7 +141,11 @@ function Reminder({ onClose }: { onClose: () => void }) {
         ) : (
           <p className="empty">{error ?? "Reading the outputs…"}</p>
         )}
-      </div>
+      </div> : (
+        <button type="button" className="btn btn--ghost" onClick={() => setShowOutputs(true)}>
+          Show outputs
+        </button>
+      )}
       <label className="check">
         <input type="checkbox" checked={stop} onChange={(event) => setStop(event.target.checked)} />
         <span>Don't remind me again</span>
