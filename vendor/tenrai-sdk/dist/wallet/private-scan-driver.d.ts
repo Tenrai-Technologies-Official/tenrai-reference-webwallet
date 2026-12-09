@@ -9,6 +9,7 @@ export type PrivateScanRequest = {
 } | {
     kind: "bridge";
     after: string;
+    max_links?: number;
 } | {
     kind: "cut_proof";
     height: number;
@@ -69,6 +70,8 @@ export interface PrivateScanDriver {
     readRecords(call: CallOptions): Promise<void>;
     save(): Promise<Uint8Array>;
 }
+/** The links the scan asks for in one bridge answer, one when it names none, at most 64. */
+export declare function bridgeLinks(asked: unknown): number;
 export declare function answerPrivateScan(context: PrivateScanDriver, request: Exclude<PrivateScanRequest, {
     kind: "done";
 }>, call: CallOptions): Promise<void>;

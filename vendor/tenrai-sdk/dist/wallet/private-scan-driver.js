@@ -2,6 +2,14 @@ import { TenraiApiError, TenraiWalletError } from "../errors.js";
 import { collectInventory, readInventory, writeInventory } from "./private-inventory-runtime.js";
 function live(context, call) { context.assertOpen(); call.signal?.throwIfAborted(); }
 function notHeld(error) { return error instanceof TenraiApiError && error.status === 404; }
+/** The links the scan asks for in one bridge answer, one when it names none, at most 64. */
+export function bridgeLinks(asked) {
+    if (asked === undefined)
+        return 1;
+    if (typeof asked !== "number" || !Number.isInteger(asked) || asked < 1 || asked > 64)
+        throw new TenraiWalletError("The private scan asked for an invalid bridge length.", "invalid");
+    return asked;
+}
 export async function answerPrivateScan(context, request, call) {
     const { scan, client } = context;
     const api = client.privateTransfers;
@@ -43,7 +51,7 @@ export async function answerPrivateScan(context, request, call) {
             return;
         }
         case "bridge": {
-            const answer = await api.finalityBridge(request.after, { ...call, maxLinks: 1, maxResponseBytes: 2 * 1024 * 1024 });
+            const answer = await api.finalityBridge(request.after, { ...call, maxLinks: bridgeLinks(request.max_links), maxResponseBytes: 2 * 1024 * 1024 });
             live(context, call);
             await context.proof(() => scan.takeBridge(JSON.stringify(answer)));
             // Each certified bridge advances a bounded durable frontier even before note recovery starts.
