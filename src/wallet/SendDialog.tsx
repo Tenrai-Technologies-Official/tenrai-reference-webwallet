@@ -513,7 +513,8 @@ export function SendDialog({ onClose }: { onClose: () => void }) {
               {error}
             </p>
           )}
-          <button className="btn btn--solid btn--wide" type="submit" disabled={busy}>
+          <button className="btn btn--solid btn--wide" type="submit" disabled={busy} aria-busy={busy}>
+            {busy && <span className="btn-spinner" aria-hidden="true" />}
             {merging ? "Compounding…" : busy ? "Signing…" : "Review"}
           </button>
         </form>
