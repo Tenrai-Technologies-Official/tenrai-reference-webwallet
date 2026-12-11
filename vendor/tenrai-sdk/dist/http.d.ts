@@ -41,6 +41,8 @@ export interface TransportOptions {
 }
 export interface CallOptions {
     signal?: AbortSignal;
+    /** Serve this request ahead of waiting reads within the same limits. */
+    priority?: boolean;
     /** Override the request timeout for this call. */
     timeoutMillis?: number;
     /** Response byte limit for this call, within the client cap. */
@@ -55,6 +57,7 @@ interface Request {
     /** Submission retries require an explicit 429 or 503 response. */
     repeat: "reads" | "refusals";
     signal?: AbortSignal | undefined;
+    priority?: boolean | undefined;
     timeoutMillis?: number | undefined;
     maxResponseBytes?: number | undefined;
     text?: boolean;

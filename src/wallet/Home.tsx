@@ -15,11 +15,12 @@ import type { Parties } from "./history.ts";
 import { MultisigDialog } from "./MultisigDialog.tsx";
 import { NativeLocksDialog } from "./NativeLocksDialog.tsx";
 import { usePrivate } from "./privateState.tsx";
+import { type Arriving, externalIncoming } from "./public-pending.ts";
 import { ReceiveDialog } from "./ReceiveDialog.tsx";
 import { useMessenger } from "./messengerState.tsx";
 import { SendDialog } from "./SendDialog.tsx";
 import { addressName } from "./scan.ts";
-import { type ActivityEntry, type Arriving, type Sent, stillSending, useSession } from "./session.tsx";
+import { type ActivityEntry, type Sent, stillSending, useSession } from "./session.tsx";
 
 const KIND_TITLES: Record<string, string> = {
   bond: "Stake",
@@ -52,9 +53,9 @@ export function Home() {
   const privately = usePrivate();
 
   const own = new Set(sent.map((entry) => entry.transactionId));
-  const arriving = all.filter((entry) => !own.has(entry.payment.transaction_id));
-  const incoming = arriving.flatMap((entry) => entry.payment.outputs).reduce((sum, output) => sum + BigInt(output.amount), 0n);
   const height = balance?.indexedHeight;
+  const arriving = externalIncoming(all, height, (id) => own.has(id) || history.sentByThisWallet(id));
+  const incoming = arriving.reduce((sum, entry) => sum + entry.atoms, 0n);
   const outgoing = sent
     .filter(
       (entry) =>
@@ -196,7 +197,7 @@ function Activity({
   }
   const final = new Set(activity.map((entry) => entry.transactionId));
   const waiting = sent.filter((entry) => entry.needsReview || !final.has(entry.transactionId));
-  const coming = arriving.filter((entry) => !final.has(entry.payment.transaction_id));
+  const coming = arriving.filter((entry) => !final.has(entry.transactionId));
   const rows = orderActivity<ActivityListItem>(
     activity.map((entry, index) => ({
       key: entry.transactionId ?? `output-${index}`,
@@ -206,7 +207,7 @@ function Activity({
     })),
     [
       ...coming.map((entry) => ({
-        key: entry.payment.transaction_id,
+        key: entry.transactionId,
         time: entry.firstSeen,
         row: <IncomingRow entry={entry} />,
       })),
@@ -311,8 +312,7 @@ function PartyLine({ parties, label, incoming }: { parties?: Parties; label?: st
 }
 
 function IncomingRow({ entry }: { entry: Arriving }) {
-  const { payment, lifecycle } = entry;
-  const atoms = payment.outputs.reduce((sum, output) => sum + BigInt(output.amount), 0n);
+  const { transactionId, atoms, lifecycle } = entry;
   return (
     <li className="activity__row">
       <span className="activity__icon activity__icon--in">
@@ -322,7 +322,7 @@ function IncomingRow({ entry }: { entry: Arriving }) {
         <p className="activity__title">Incoming payment</p>
         <p className="activity__meta">
           <span>{dateTime(entry.firstSeen)}</span>
-          <TxId id={payment.transaction_id} />
+          <TxId id={transactionId} />
         </p>
       </div>
       <div className="activity__side">

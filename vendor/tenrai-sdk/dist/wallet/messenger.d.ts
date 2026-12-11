@@ -79,6 +79,8 @@ export declare class Messenger {
      */
     chats(options?: {
         limit?: number;
+        activity?: readonly WalletActivity[];
+        finalizedIds?: readonly string[];
     }): Promise<Chat[]>;
     /**
      * The finalized frames `chats` has seen, oldest first, for apps that keep chats beyond the activity a node

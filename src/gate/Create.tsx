@@ -48,7 +48,7 @@ export function Create({ network, lifetime, onOpen }: { network: Network | undef
       await attempt.ready();
       let mnemonic = "";
       const wallet = await attempt.wallet(async () => {
-        const generated = await Wallet.generate({ network, passphrase, privateStore: privateWalletStore });
+        const generated = await Wallet.generate({ network, passphrase, recentPublicCoins: true, privateStore: privateWalletStore });
         mnemonic = generated.mnemonic;
         return generated.wallet;
       });

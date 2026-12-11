@@ -2,7 +2,7 @@ import type { PublicCoinView } from "./public-coin-source.ts";
 import type { TenraiClient } from "../client.ts";
 import type { Network } from "../types/common.ts";
 import type { TransactionLifecycle } from "../types/transaction.ts";
-import type { Context } from "./context.ts";
+import { type Context } from "./context.ts";
 import * as funds from "./funds.ts";
 import type { KeyChain } from "./keychain.ts";
 import type { PrivateStoreSession } from "./private-store-session.ts";
@@ -25,12 +25,23 @@ export interface PublicWalletState {
     beforeSubmit(until: bigint): Promise<void>;
     scan(client: TenraiClient): Promise<funds.Scan>;
     openCoins(client: TenraiClient, found: funds.Scan): Promise<PublicCoinView>;
+    paymentCoins(client: TenraiClient, anchor: {
+        chain: string;
+        height: number;
+    }): Promise<{
+        found: funds.Scan;
+        view: PublicCoinView;
+        reused: boolean;
+    }>;
     resend(client: TenraiClient): Promise<string[]>;
     closed(): boolean;
     failRestore(): void;
 }
 export declare function resendPublic(state: PublicWalletState, client: TenraiClient): Promise<string[]>;
-export declare function publicContext(state: PublicWalletState, client: TenraiClient, fee: FeeOptions): Promise<Context>;
+export declare function publicContext(state: PublicWalletState, client: TenraiClient, fee: FeeOptions, { foreground, reuseCoins }?: {
+    foreground?: boolean | undefined;
+    reuseCoins?: boolean | undefined;
+}): Promise<Context>;
 /** Commit the input reservations before exporting the signed bytes. */
 export declare function retainPublic(state: PublicWalletState, original: OpenTransfer): Promise<void>;
 export declare function submitPublic(state: PublicWalletState, client: TenraiClient, original: OpenTransfer): Promise<TransactionLifecycle>;

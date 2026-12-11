@@ -32,8 +32,12 @@ export declare class PublicSendEvidence {
     constructor(state: PublicWalletState, context: Context);
     reconcile(client: TenraiClient): Promise<string[]>;
     ready(until: bigint): Promise<void>;
-    /** Cached facts are advisory: genuine current-QC presence must bind every selected input before signing. */
-    verifyCoins(client: TenraiClient, coins: readonly Coin[], chain: string): Promise<void>;
+    atCertifiedHead<T>(certified: bigint | undefined, until: bigint, sign: () => T): Promise<T | undefined>;
+    /** Verifies each selected output against the certified head before signing. */
+    verifyCoins(client: TenraiClient, coins: readonly Coin[], chain: string, window?: {
+        from: bigint;
+        until: bigint;
+    }): Promise<bigint | undefined>;
     /** Conditional outputs use the same current-QC verifier and canonical Rust record decoder. */
     readNativeInput(client: TenraiClient, address: string, outpoint: OutPoint, chain: string): Promise<VerifiedNativeInput>;
     close(): Promise<void>;

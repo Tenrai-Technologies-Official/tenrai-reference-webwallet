@@ -96,20 +96,23 @@ export class Messenger {
      * or imported; throws the read error when a busy node left some unread, and the next call asks only for those.
      */
     async chats(options = {}) {
-        const activity = await this.#host.activity(this.#client, { limit: options.limit ?? 500 });
-        const wanted = activity
+        const activity = options.activity ?? await this.#host.activity(this.#client, { limit: options.limit ?? 500 });
+        const finalizedIds = (options.finalizedIds ?? []).slice(0, 128).filter((id) => TRANSACTION_ID.test(id));
+        const recent = activity
             // A reward payout carries no frame, a transfer that spent a reward may.
             .filter((entry) => entry.transactionId !== null && !(entry.spent === 0n && !entry.sources.includes("regular")))
             .filter((entry) => (entry.received > entry.spent ? entry.received - entry.spent : entry.spent - entry.received) <= MOST_A_FRAME_MOVES)
-            .map((entry) => entry.transactionId)
-            .filter((id) => !this.#views.has(id));
+            .map((entry) => entry.transactionId);
+        const wanted = [...new Set([...finalizedIds, ...recent])].filter((id) => !this.#views.has(id));
         let next = 0;
         let failed;
         const read = async () => {
             for (let id = wanted[next]; id !== undefined; id = wanted[next]) {
                 next += 1;
                 try {
-                    this.#views.set(id, await this.#client.transactions.get(id));
+                    const view = await this.#client.transactions.get(id);
+                    if (view.transaction_id === id && view.status.lifecycle === "finalized")
+                        this.#views.set(id, view);
                 }
                 catch (failure) {
                     if (later(failure)) {

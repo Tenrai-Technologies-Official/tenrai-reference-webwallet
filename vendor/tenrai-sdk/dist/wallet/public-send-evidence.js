@@ -1,8 +1,9 @@
 import { withFinalityProof } from "./finality-guard.js";
-import { TenraiWalletError } from "../errors.js";
+import { TenraiTimeoutError, TenraiWalletError } from "../errors.js";
 import { registrationHead } from "./private-registration-context.js";
 import { outcomeAnchor } from "./unknown-outcome.js";
 import { validatePublicTransfer } from "./public-transfer-journal.js";
+const PROOF_TIMEOUT_MILLIS = 12_000;
 function head(scan, context, chain) {
     const text = scan.registrationVerifiedHead();
     if (typeof text !== "string" || text.length > 2048)
@@ -24,6 +25,7 @@ export function nativeInputFacts(input, owner) {
 export class PublicSendEvidence {
     #scan;
     #running;
+    #background;
     #closing = false;
     #cursor = 0;
     #turn = Promise.resolve();
@@ -38,19 +40,32 @@ export class PublicSendEvidence {
         if (this.#running)
             return this.#running;
         const session = this.state.session();
-        const work = () => this.#exclusive(() => this.#reconcile(client));
+        const background = new AbortController();
+        this.#background = background;
+        const work = () => this.#exclusive(() => this.#reconcile(client, background.signal));
         const run = session ? session.run(work) : work();
         this.#running = run;
-        void run.finally(() => { if (this.#running === run)
-            this.#running = undefined; if (this.#closing) {
-            this.#scan?.free();
-            this.#scan = undefined;
-        } }).catch(() => { });
+        void run.finally(() => {
+            if (this.#running === run) {
+                this.#running = undefined;
+                this.#background = undefined;
+            }
+        }).catch(() => { });
         return run;
     }
     ready(until) {
         return withFinalityProof(this.context.root(), this.context.network, this.context.genesis(), height => { if (height >= until)
             throw new Error("The certified signed validity window is closed."); });
+    }
+    atCertifiedHead(certified, until, sign) {
+        return withFinalityProof(this.context.root(), this.context.network, this.context.genesis(), (height) => {
+            this.state.assertOpen();
+            if (height >= until)
+                throw new TenraiWalletError("The certified signed validity window is closed.", "rejected");
+            if (certified !== height)
+                return undefined;
+            return sign();
+        });
     }
     #exclusive(work) {
         if (this.#closing || this.#queued >= 16)
@@ -62,8 +77,15 @@ export class PublicSendEvidence {
         void run.finally(() => { this.#queued--; }).catch(() => { });
         return run;
     }
-    /** Cached facts are advisory: genuine current-QC presence must bind every selected input before signing. */
-    verifyCoins(client, coins, chain) {
+    #refreshHead(client, signal, priority) {
+        const { wasm, network, account, root, genesis } = this.context;
+        const scan = this.#scan ??= new wasm.PrivateScan(root(), network, genesis(), account, undefined, undefined);
+        return registrationHead(wasm, root(), network, account, genesis(), client, { signal, priority }, scan);
+    }
+    /** Verifies each selected output against the certified head before signing. */
+    verifyCoins(client, coins, chain, window) {
+        if (coins.length)
+            this.#background?.abort();
         return this.#exclusive(async () => {
             this.state.assertOpen();
             if (coins.length === 0)
@@ -79,18 +101,38 @@ export class PublicSendEvidence {
             });
             if (new Set(expected.map(row => row.outpoint.transaction_id + ":" + row.outpoint.output_index)).size !== expected.length)
                 throw new TypeError("selected public inputs repeat");
-            const signal = AbortSignal.any([AbortSignal.timeout(12_000), this.#stopped.signal, ...(this.state.session() ? [this.state.session().signal] : [])]);
-            this.#scan ??= new this.context.wasm.PrivateScan(this.context.root(), this.context.network, this.context.genesis(), this.context.account, undefined, undefined);
-            this.#scan = await registrationHead(this.context.wasm, this.context.root(), this.context.network, this.context.account, this.context.genesis(), client, { signal }, this.#scan);
-            this.state.assertOpen();
-            const before = head(this.#scan, this.context, chain), outpoints = expected.map(row => row.outpoint);
-            const request = { api_version: 1, anchor: before.finalized, outpoints };
-            const answer = await client.proofs.utxoPresence(before.finalized, outpoints, { signal, maxResponseBytes: 1024 * 1024 });
-            signal.throwIfAborted();
-            this.state.assertOpen();
-            await withFinalityProof(this.context.root(), this.context.network, this.context.genesis(), () => this.context.wasm.verifyFinalizedUtxoSelection(JSON.stringify(request), JSON.stringify(answer), JSON.stringify({ chain_id: chain, network: this.context.network, coins: expected })));
-            if (JSON.stringify(head(this.#scan, this.context, chain)) !== JSON.stringify(before))
-                throw new TypeError("selected input proof head changed");
+            const stopped = this.state.session()?.signal;
+            const cancellation = AbortSignal.any([this.#stopped.signal, ...(stopped ? [stopped] : [])]);
+            const outpoints = expected.map((row) => row.outpoint);
+            for (let attempt = 0;; attempt += 1) {
+                const timeout = AbortSignal.timeout(PROOF_TIMEOUT_MILLIS);
+                const signal = AbortSignal.any([timeout, cancellation]);
+                try {
+                    const scan = await this.#refreshHead(client, signal, true);
+                    signal.throwIfAborted();
+                    this.state.assertOpen();
+                    const before = head(scan, this.context, chain);
+                    const height = BigInt(before.finalized.height);
+                    if (window && (height < window.from || height >= window.until)) {
+                        throw new TenraiWalletError("The certified head is outside the payment validity window; prepare it again.", "rejected");
+                    }
+                    const request = { api_version: 1, anchor: before.finalized, outpoints };
+                    const answer = await client.proofs.utxoPresence(before.finalized, outpoints, { signal, priority: true, maxResponseBytes: 1024 * 1024 });
+                    await withFinalityProof(this.context.root(), this.context.network, this.context.genesis(), () => {
+                        signal.throwIfAborted();
+                        this.state.assertOpen();
+                        this.context.wasm.verifyFinalizedUtxoSelection(JSON.stringify(request), JSON.stringify(answer), JSON.stringify({ chain_id: chain, network: this.context.network, coins: expected }));
+                    });
+                    if (JSON.stringify(head(scan, this.context, chain)) !== JSON.stringify(before))
+                        throw new TypeError("selected input proof head changed");
+                    return height;
+                }
+                catch (error) {
+                    if (attempt === 0 && !cancellation.aborted && (error === timeout.reason || error instanceof TenraiTimeoutError))
+                        continue;
+                    throw error;
+                }
+            }
         });
     }
     /** Conditional outputs use the same current-QC verifier and canonical Rust record decoder. */
@@ -98,17 +140,16 @@ export class PublicSendEvidence {
         return this.#exclusive(async () => {
             this.state.assertOpen();
             const signal = AbortSignal.any([AbortSignal.timeout(12_000), this.#stopped.signal, ...(this.state.session() ? [this.state.session().signal] : [])]);
-            this.#scan ??= new this.context.wasm.PrivateScan(this.context.root(), this.context.network, this.context.genesis(), this.context.account, undefined, undefined);
-            this.#scan = await registrationHead(this.context.wasm, this.context.root(), this.context.network, this.context.account, this.context.genesis(), client, { signal }, this.#scan);
+            const scan = await this.#refreshHead(client, signal, true);
             this.state.assertOpen();
-            const before = head(this.#scan, this.context, chain), request = { api_version: 1, anchor: before.finalized, outpoints: [outpoint] };
+            const before = head(scan, this.context, chain), request = { api_version: 1, anchor: before.finalized, outpoints: [outpoint] };
             const answer = await client.proofs.utxoPresence(before.finalized, [outpoint], { signal, maxResponseBytes: 1024 * 1024 });
             signal.throwIfAborted();
             this.state.assertOpen();
             const text = await withFinalityProof(this.context.root(), this.context.network, this.context.genesis(), () => this.context.wasm.readFinalizedUtxoSelection(JSON.stringify(request), JSON.stringify(answer), JSON.stringify({
                 chain_id: chain, network: this.context.network, coins: [{ outpoint, address }]
             })));
-            if (JSON.stringify(head(this.#scan, this.context, chain)) !== JSON.stringify(before) || text.length > 4096)
+            if (JSON.stringify(head(scan, this.context, chain)) !== JSON.stringify(before) || text.length > 4096)
                 throw new TypeError("The certified native input head changed.");
             const rows = JSON.parse(text);
             const row = rows[0];
@@ -122,18 +163,18 @@ export class PublicSendEvidence {
             return token;
         });
     }
-    async #reconcile(client) {
+    async #reconcile(client, background) {
         const state = this.state;
         state.assertOpen();
         const journal = state.journal();
         if (!journal || state.open.size === 0)
             return [];
-        const timeout = AbortSignal.timeout(12_000);
-        const signal = AbortSignal.any([timeout, this.#stopped.signal, ...(state.session() ? [state.session().signal] : [])]);
-        this.#scan ??= new this.context.wasm.PrivateScan(this.context.root(), this.context.network, this.context.genesis(), this.context.account, undefined, undefined);
-        this.#scan = await registrationHead(this.context.wasm, this.context.root(), this.context.network, this.context.account, this.context.genesis(), client, { signal }, this.#scan);
+        const session = state.session();
+        const signal = AbortSignal.any([AbortSignal.timeout(PROOF_TIMEOUT_MILLIS), this.#stopped.signal, background, ...(session ? [session.signal] : [])]);
+        signal.throwIfAborted();
+        const scan = await this.#refreshHead(client, signal, false);
         state.assertOpen();
-        const before = head(this.#scan, this.context, journal.chainId);
+        const before = head(scan, this.context, journal.chainId);
         const expired = [...state.open.values()].filter((entry) => BigInt(before.finalized.height) > entry.validUntil);
         if (!expired.length)
             return [];
@@ -152,7 +193,7 @@ export class PublicSendEvidence {
             signal.throwIfAborted();
             state.assertOpen();
             await withFinalityProof(this.context.root(), this.context.network, this.context.genesis(), () => state.wasm.verifyFinalizedUtxoPresence(JSON.stringify(request), JSON.stringify(answer)));
-            if (answer.chain_id !== before.chain_id || answer.network !== before.network || answer.proofs.length !== outpoints.length || JSON.stringify(head(this.#scan, this.context, journal.chainId)) !== JSON.stringify(before) || state.open.get(entry.transactionId) !== original)
+            if (answer.chain_id !== before.chain_id || answer.network !== before.network || answer.proofs.length !== outpoints.length || JSON.stringify(head(scan, this.context, journal.chainId)) !== JSON.stringify(before) || state.open.get(entry.transactionId) !== original)
                 throw new TypeError("the source coverage or original artifact changed");
             if (answer.proofs.some((proof) => proof.record === null)) {
                 try {
@@ -165,7 +206,7 @@ export class PublicSendEvidence {
             }
             state.assertOpen();
             signal.throwIfAborted();
-            if (JSON.stringify(head(this.#scan, this.context, journal.chainId)) !== JSON.stringify(before) || state.open.get(entry.transactionId) !== original)
+            if (JSON.stringify(head(scan, this.context, journal.chainId)) !== JSON.stringify(before) || state.open.get(entry.transactionId) !== original)
                 throw new TypeError("the source coverage changed during outcome persistence");
             state.open.delete(entry.transactionId);
             try {

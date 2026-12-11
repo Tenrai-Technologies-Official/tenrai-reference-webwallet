@@ -66,12 +66,12 @@ export async function scan(client, addressAt, options = {}) {
     return found;
 }
 /** Addresses whose key the chain already knows can sign without carrying the 1952-byte public key. */
-export async function registered(client, addresses) {
+export async function registered(client, addresses, call) {
     const usable = new Set();
     for (let start = 0; start < addresses.length; start += BATCH) {
         let answer;
         try {
-            answer = await client.keys.registered(addresses.slice(start, start + BATCH));
+            answer = await client.keys.registered(addresses.slice(start, start + BATCH), call);
         }
         catch (error) {
             // A server without the key registry route still takes inline keys; they only cost more.

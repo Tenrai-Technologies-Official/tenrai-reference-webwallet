@@ -28,7 +28,7 @@ export async function readyToSend(notify: (text: string) => void): Promise<void>
   for (;;) {
     let status: SyncStatus;
     try {
-      status = await tenrai.node.sync();
+      status = await tenrai.node.sync({ priority: true });
     } catch {
       return;
     }

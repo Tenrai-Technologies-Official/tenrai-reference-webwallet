@@ -39,7 +39,7 @@ export interface ScanOptions {
 /** Walks each branch until `gap` unused addresses follow the last used one. */
 export declare function scan(client: TenraiClient, addressAt: (index: number, branch: Branch) => string, options?: ScanOptions): Promise<Scan>;
 /** Addresses whose key the chain already knows can sign without carrying the 1952-byte public key. */
-export declare function registered(client: TenraiClient, addresses: string[]): Promise<Set<string>>;
+export declare function registered(client: TenraiClient, addresses: string[], call?: import("../http.ts").CallOptions): Promise<Set<string>>;
 /** The newest requested transactions globally; only four pages are in flight at once. */
 export declare function history(client: TenraiClient, addresses: readonly string[], most: number): Promise<AddressEvent[]>;
 /**

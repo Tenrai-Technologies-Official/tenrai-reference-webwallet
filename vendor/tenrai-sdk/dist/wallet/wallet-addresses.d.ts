@@ -11,7 +11,12 @@ import type { MultisigSession } from "./multisig.ts";
 import type { NativeLockSession, NativeLockSpendReview, SignedNativeLockSpend } from "./native-locks.ts";
 import type { Coin } from "./plan.ts";
 import type { ActivityOptions, Branch, WalletActivity, WalletBalance, WalletOutput } from "./types.ts";
-/** Account address discovery and signatures share the wallet's single keychain. */
+type CoinRead = {
+    found: funds.Scan;
+    view: PublicCoinView;
+    reused: boolean;
+};
+/** Account address discovery and signatures share the wallet's keychain. */
 export declare class WalletAddresses {
     #private;
     readonly coinOptions: Pick<WalletOptions, "publicCoinStore" | "publicCoinMaxCoins" | "publicCoinEventLimit">;
@@ -71,6 +76,10 @@ export declare class WalletAddresses {
      */
     balance(client: TenraiClient): Promise<WalletBalance>;
     openCoins(client: TenraiClient, found?: funds.Scan, rebuild?: boolean): Promise<PublicCoinView>;
+    paymentCoins(client: TenraiClient, anchor: {
+        chain: string;
+        height: number;
+    }): Promise<CoinRead>;
     close(): Promise<void>;
     /** The largest available outputs, at most 256. Use outputPage to traverse the complete inventory. */
     outputs(client: TenraiClient, options?: {
@@ -100,3 +109,4 @@ export declare class WalletAddresses {
         index: number;
     } | undefined;
 }
+export {};

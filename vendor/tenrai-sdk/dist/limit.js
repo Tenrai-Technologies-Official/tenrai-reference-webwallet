@@ -11,6 +11,7 @@ export class Lane {
     #perSecond;
     #burst;
     #waiting = [];
+    #priority = [];
     #tokens;
     #refilledAt = performance.now();
     #active = 0;
@@ -25,7 +26,8 @@ export class Lane {
         this.#tokens = burst;
     }
     /** Resolves with the function that frees the slot again. */
-    enter(signal) {
+    enter(signal, priority = false) {
+        const queue = priority ? this.#priority : this.#waiting;
         return new Promise((resolve, reject) => {
             if (signal?.aborted) {
                 reject(signal.reason);
@@ -44,14 +46,14 @@ export class Lane {
                 });
             };
             const abort = () => {
-                const index = this.#waiting.indexOf(start);
+                const index = queue.indexOf(start);
                 if (index >= 0) {
-                    this.#waiting.splice(index, 1);
+                    queue.splice(index, 1);
                     reject(signal?.reason);
                 }
             };
             signal?.addEventListener("abort", abort, { once: true });
-            this.#waiting.push(start);
+            queue.push(start);
             this.#next();
         });
     }
@@ -64,7 +66,7 @@ export class Lane {
         this.#carefulUntil = this.#heldUntil + CAREFUL_MILLIS;
     }
     #next() {
-        while (this.#waiting.length > 0) {
+        while (this.#priority.length > 0 || this.#waiting.length > 0) {
             const now = performance.now();
             const careful = now < this.#carefulUntil;
             if (this.#active >= (careful ? 1 : this.#concurrent)) {
@@ -86,7 +88,7 @@ export class Lane {
             if (careful) {
                 this.#heldUntil = now + CAREFUL_GAP_MILLIS;
             }
-            this.#waiting.shift()?.();
+            (this.#priority.shift() ?? this.#waiting.shift())?.();
         }
     }
     #wakeIn(millis) {

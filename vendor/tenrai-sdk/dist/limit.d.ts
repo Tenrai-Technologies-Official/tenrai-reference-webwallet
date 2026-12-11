@@ -7,7 +7,7 @@ export declare class Lane {
     #private;
     constructor(concurrent: number, perSecond: number, burst: number);
     /** Resolves with the function that frees the slot again. */
-    enter(signal?: AbortSignal): Promise<() => void>;
+    enter(signal?: AbortSignal, priority?: boolean): Promise<() => void>;
     /** The service refused a request of this lane and asked for this wait; each further refusal waits longer. */
     refused(askedMillis: number): void;
 }

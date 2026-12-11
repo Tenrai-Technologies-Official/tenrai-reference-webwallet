@@ -6,10 +6,12 @@ import type { Coin, Operation, OperationSigners, Owner, Plan, Signer } from "./p
 import type { ProtocolRules, Rules } from "./protocol.ts";
 import type { Branch, FeeOptions, SentTransfer } from "./types.ts";
 export declare const NETWORKS: readonly Network[];
+export declare const RECENT_PAYMENT_CUTS = 2;
 export interface Context {
     protocol: ProtocolRules;
     rules: Rules;
     scan: Scan;
+    reusedCoins?: boolean;
     /** At most 512 largest unreserved coins, only for bounded consolidation windows. */
     coins: Coin[];
     inventory: PublicCoinView;

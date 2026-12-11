@@ -43,7 +43,7 @@ export function Unlock({
       if (network !== undefined && saved !== network) {
         throw new Error(`this wallet is for the ${saved} network, the node runs ${network}`);
       }
-      const wallet = await attempt.wallet(() => Wallet.fromMnemonic(secret.mnemonic, { network: saved, passphrase: secret.passphrase, privateStore: (owner) => privateWalletStore(owner, () => History.open(secret, saved, { requireEmptyPublic: true }).then(() => {})) }));
+      const wallet = await attempt.wallet(() => Wallet.fromMnemonic(secret.mnemonic, { network: saved, passphrase: secret.passphrase, recentPublicCoins: true, privateStore: (owner) => privateWalletStore(owner, () => History.open(secret, saved, { requireEmptyPublic: true }).then(() => {})) }));
       attempt.assertOpen();
       restoreAddresses(wallet);
       const history = await History.open(secret, saved);

@@ -1,13 +1,11 @@
-import { retainedPublicRows } from "./public-pending.ts";
+import { type Arriving, arrivalStatus, pendingAmounts, retainedPublicRows } from "./public-pending.ts";
 import {
   isFinal,
   type Network,
-  type PendingPayment,
   type StakePositionView,
   TenraiApiError,
   TenraiNetworkError,
   TenraiTimeoutError,
-  type TransactionLifecycle,
   type TransactionStatus,
 } from "@tenrai/sdk";
 import { autoCompound, type PreparedTransfer, type SentTransfer, TenraiWalletError, type Wallet, type WalletBalance } from "@tenrai/sdk/wallet";
@@ -40,20 +38,12 @@ export interface WalletData {
   balance: WalletBalance;
   activity: ActivityEntry[];
   positions: StakePositionView[];
-  watched: string[];
   /** Timestamp for countdowns based on node estimates. */
   loadedAt: number;
   /** A failed history read forces a full refresh on the next poll. */
   complete: boolean;
   /** First retained history cut. Zero indicates a complete history. */
   heldFrom: number;
-}
-
-export interface Arriving {
-  payment: PendingPayment;
-  lifecycle: TransactionLifecycle;
-  firstSeen: number;
-  seenAt: number;
 }
 
 export interface Sent {
@@ -152,13 +142,27 @@ export function SessionProvider({
   children: ReactNode;
 }) {
   const [data, setData] = useState<WalletData>();
-  const [firstBalance, setFirstBalance] = useState<WalletBalance>();
+  const [balance, setBalance] = useState<WalletBalance>();
+  const watched = useRef<string[]>([]);
   const latest = useRef<WalletData | undefined>(undefined);
   latest.current = data;
   const [error, setError] = useState<string>();
   const [sent, setSent] = useState<Sent[]>(() => {
     return retainedPublicRows(unfinished(history), wallet.openTransfers());
   });
+  const resendRunning = useRef(false);
+  const resend = useCallback(async () => {
+    if (resendRunning.current || wallet.openTransfers().length === 0) return;
+    resendRunning.current = true;
+    try { await wallet.resend(tenrai); }
+    catch { /* The next status poll can retry. */ }
+    finally { resendRunning.current = false; }
+  }, [wallet]);
+  useEffect(() => {
+    void resend();
+    const timer = setInterval(() => void resend(), 30_000);
+    return () => clearInterval(timer);
+  }, [resend]);
   const latestSent = useRef(sent);
   latestSent.current = sent;
   const [autoCompoundSetting, setAutoSetting] = useState<AutoCompound | null>(savedAutoCompound);
@@ -315,9 +319,10 @@ export function SessionProvider({
           try {
             const limit = !loaded.current ? 200 : wide.current ? Math.min(history.keep, MAX_ACTIVITY_READ) : 40;
             wide.current = false;
-            const read = await load(wallet, history, issued, limit, (balance) => {
-              if (state.open && !loaded.current) {
-                setFirstBalance(balance);
+            const read = await load(wallet, history, issued, limit, (balance, addresses) => {
+              if (state.open) {
+                watched.current = addresses;
+                setBalance(balance);
               }
             });
             if (!state.open) {
@@ -371,7 +376,9 @@ export function SessionProvider({
           refresh();
         } else if (upTo > last.balance.indexedHeight) {
           // Carry the previous balance forward when these addresses have no changes.
-          setData((current) => (current === last ? { ...last, balance: { ...last.balance, indexedHeight: upTo } } : current));
+          const currentBalance = { ...last.balance, indexedHeight: upTo };
+          setData((current) => (current === last ? { ...last, balance: currentBalance } : current));
+          setBalance((current) => current === last.balance ? currentBalance : current);
         }
       } catch {
         // Retry on the next poll.
@@ -410,7 +417,7 @@ export function SessionProvider({
         }
         // A restart can discard unmined mempool entries.
         if (unknown.size > 0) {
-          void wallet.resend(tenrai).catch(() => []);
+          void resend();
         }
       } finally {
         if (active) timer = setTimeout(() => void read(), delay);
@@ -418,7 +425,7 @@ export function SessionProvider({
     };
     timer = setTimeout(() => void read(), STATUS_MILLIS);
     return () => { active = false; clearTimeout(timer); };
-  }, [refresh, wallet]);
+  }, [refresh, resend]);
 
   useEffect(() => {
     const idleMillis = lockMinutes * 60_000;
@@ -491,38 +498,36 @@ export function SessionProvider({
     let timer: ReturnType<typeof setTimeout>;
     const read = async () => {
       try {
-        const data = latest.current;
-        if (!data?.watched.length) return;
-        const pending = await tenrai.mempool.pending(data.watched).catch(() => undefined);
+        const addresses = watched.current;
+        if (!addresses.length) return;
+        const pending = await tenrai.mempool.pending(addresses).catch(() => undefined);
         if (!current || !pending) return;
         const listed = new Set(latest.current?.activity.map((entry) => entry.transactionId));
         const now = Date.now();
-        const ids = new Set(pending.entries.map((entry) => entry.transaction_id));
-        const retained = latestArriving.current.filter((entry) => !listed.has(entry.payment.transaction_id)
+        const amounts = pendingAmounts(pending.entries);
+        const retained = latestArriving.current.filter((entry) => !listed.has(entry.transactionId)
           && now - entry.seenAt < ARRIVAL_GRACE_MILLIS);
-        const asked = new Set([...retained.filter((entry) => entry.lifecycle !== "finalized").map((entry) => entry.payment.transaction_id), ...ids]);
-        const stages = new Map<string, TransactionLifecycle>();
+        const asked = new Set([...retained.filter((entry) => entry.lifecycle !== "finalized").map((entry) => entry.transactionId), ...amounts.keys()]);
+        const stages = new Map<string, TransactionStatus>();
         const requests = [...asked];
         for (let start = 0; start < requests.length && current; start += 128) {
           const batch = await tenrai.transactions.statuses(requests.slice(start, start + 128)).catch(() => undefined);
-          for (const status of batch?.statuses ?? []) stages.set(status.transaction_id, status.lifecycle);
+          for (const status of batch?.statuses ?? []) stages.set(status.transaction_id, status);
         }
         if (!current) return;
         setArriving((last) => {
-          const known = new Map(last.map((entry) => [entry.payment.transaction_id, entry]));
-          const fresh = pending.entries.map((payment) => ({
-            payment,
-            lifecycle: stages.get(payment.transaction_id) ?? known.get(payment.transaction_id)?.lifecycle ?? "processing" as const,
-            firstSeen: known.get(payment.transaction_id)?.firstSeen ?? now,
-            seenAt: now,
-          }));
-          const gone = retained.filter((entry) => !ids.has(entry.payment.transaction_id))
-            .map((entry) => ({ ...entry, lifecycle: stages.get(entry.payment.transaction_id) ?? entry.lifecycle }))
+          const known = new Map(last.map((entry) => [entry.transactionId, entry]));
+          const fresh = [...amounts].map(([transactionId, atoms]) => {
+            const previous = known.get(transactionId);
+            return arrivalStatus({ transactionId, firstSeen: now, lifecycle: "processing", ...previous, atoms, seenAt: now }, stages.get(transactionId));
+          });
+          const gone = retained.filter((entry) => !amounts.has(entry.transactionId))
+            .map((entry) => arrivalStatus(entry, stages.get(entry.transactionId)))
             .filter((entry) => entry.lifecycle !== "processing" && entry.lifecycle !== "failed");
-          return [...fresh, ...gone].filter((entry) => !listed.has(entry.payment.transaction_id));
+          return [...fresh, ...gone].filter((entry) => !listed.has(entry.transactionId));
         });
-        if ([...stages.values()].includes("finalized") || ids.size < arrivingCount.current) refresh();
-        arrivingCount.current = ids.size;
+        if ([...stages.values()].some((status) => status.lifecycle === "finalized") || amounts.size < arrivingCount.current) refresh();
+        arrivingCount.current = amounts.size;
       } finally {
         if (current) timer = setTimeout(() => void read(), STATUS_MILLIS);
       }
@@ -563,7 +568,7 @@ export function SessionProvider({
         network,
         history,
         data,
-        balance: data?.balance ?? firstBalance,
+        balance,
         error,
         sent,
         arriving,
@@ -631,14 +636,17 @@ async function load(
   history: History,
   issued: number,
   limit: number,
-  onBalance: (balance: WalletBalance) => void,
+  onBalance: (balance: WalletBalance, addresses: string[]) => void,
 ): Promise<WalletData> {
-  await wallet.resend(tenrai).catch(() => []);
+  const addresses = (balance: WalletBalance) => [...new Set([
+    ...handedOut(issued).map((index) => wallet.address(index)),
+    ...balance.addresses.map((entry) => entry.address),
+  ])].slice(0, 64);
   // Keep cached history when the node cannot serve it. Read balances from coins.
   const [balance, activity, positions, storage] = await Promise.all([
     wallet.balance(tenrai).then((balance) => {
       saveAddresses(wallet);
-      onBalance(balance);
+      onBalance(balance, addresses(balance));
       return balance;
     }),
     wallet.activity(tenrai, { limit }).catch(() => null),
@@ -650,8 +658,6 @@ async function load(
   if (untimed.length > 0) {
     history.setTimes(await cutTimes(untimed));
   }
-  const handed = handedOut(issued).map((index) => wallet.address(index));
-  const watched = [...new Set([...handed, ...balance.addresses.map((entry) => entry.address)])].slice(0, 64);
   const shown = history.activity.map((entry) => ({
     ...entry,
     label: entry.transactionId === null ? undefined : history.own.get(entry.transactionId)?.label,
@@ -663,7 +669,6 @@ async function load(
     balance,
     activity: shown,
     positions,
-    watched,
     loadedAt: Date.now(),
     complete: activity !== null,
     heldFrom: storage?.complete_history === false ? storage.body_history_floor : 0,

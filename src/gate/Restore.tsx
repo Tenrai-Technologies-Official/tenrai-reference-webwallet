@@ -35,7 +35,7 @@ export function Restore({ network, lifetime, onOpen }: { network: Network | unde
     try {
       await attempt.ready();
       const secret = { mnemonic: words.join(" "), passphrase };
-      const wallet = await attempt.wallet(() => Wallet.fromMnemonic(secret.mnemonic, { network, passphrase, privateStore: (owner) => privateWalletStore(owner, () => History.open(secret, network, { requireEmptyPublic: true }).then(() => {})) }));
+      const wallet = await attempt.wallet(() => Wallet.fromMnemonic(secret.mnemonic, { network, passphrase, recentPublicCoins: true, privateStore: (owner) => privateWalletStore(owner, () => History.open(secret, network, { requireEmptyPublic: true }).then(() => {})) }));
       attempt.assertOpen();
       const history = await History.open(secret, network);
       attempt.assertOpen();

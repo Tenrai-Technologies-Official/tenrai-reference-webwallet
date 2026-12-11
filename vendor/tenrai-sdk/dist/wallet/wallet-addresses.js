@@ -8,6 +8,7 @@ import {} from "./public-coin-source.js";
 import { readAddressProofRequest } from "../address.js";
 import { TenraiWalletError } from "../errors.js";
 import * as funds from "./funds.js";
+import { RECENT_PAYMENT_CUTS } from "./context.js";
 import { DEFAULT_VALIDATOR_CONSENSUS_KEY_INDEX } from "./keychain.js";
 function usedIndex(value) {
     if (typeof value !== "number" || !Number.isSafeInteger(value) || value < -1 || value > 0x7fff_ffff) {
@@ -15,7 +16,7 @@ function usedIndex(value) {
     }
     return value;
 }
-/** Account address discovery and signatures share the wallet's single keychain. */
+/** Account address discovery and signatures share the wallet's keychain. */
 export class WalletAddresses {
     #used;
     #issued = 0;
@@ -26,6 +27,7 @@ export class WalletAddresses {
     #coinInventory;
     #coinCodec;
     #coinChain;
+    #coinScan;
     #keys;
     coinOptions;
     wasm;
@@ -176,7 +178,10 @@ export class WalletAddresses {
         }
     }
     openCoins(client, found, rebuild = false) {
-        return this.#trackCoins(this.#openCoins(client, found, rebuild));
+        return this.#trackCoins(this.#openCoins(client, found, rebuild)).then((read) => read.view);
+    }
+    paymentCoins(client, anchor) {
+        return this.#trackCoins(this.#openCoins(client, undefined, false, anchor));
     }
     async #trackCoins(work) {
         this.#coinWorking.add(work);
@@ -187,7 +192,7 @@ export class WalletAddresses {
             this.#coinWorking.delete(work);
         }
     }
-    async #openCoins(client, found, rebuild = false) {
+    async #openCoins(client, found, rebuild = false, anchor) {
         if (this.#closed)
             throw new TenraiWalletError("The wallet is closed.", "rejected");
         const previous = this.#coinTail;
@@ -209,7 +214,14 @@ export class WalletAddresses {
         const assert = () => { if (!active || this.#closed)
             throw new TenraiWalletError("The public coin selection lease closed.", "rejected"); };
         try {
-            const info = await client.node.info();
+            const prior = this.#coinScan;
+            const inventory = this.#coinInventory;
+            if (anchor && prior?.client === client && inventory && this.#coinChain === anchor.chain &&
+                prior.receive === this.floor("receive") && prior.change === this.floor("change") &&
+                anchor.height >= inventory.finalizedHeight && anchor.height - inventory.finalizedHeight <= RECENT_PAYMENT_CUTS) {
+                return { found: prior.scan, view: this.#coinView(inventory, assert, stop), reused: true };
+            }
+            const info = await client.node.info({ priority: anchor !== undefined });
             assert();
             if (!/^[0-9a-f]{96}$/.test(info.chain_id))
                 throw new TenraiWalletError("Invalid public cache chain identity.", "rejected");
@@ -253,24 +265,39 @@ export class WalletAddresses {
                 for (const branch of ["receive", "change"])
                     observed.used[branch] = Math.max(observed.used[branch], this.#used[branch]);
             assert();
-            const inventory = this.#coinInventory;
-            const call = (work) => this.#trackCoins((async () => { assert(); const value = await work(); assert(); return value; })());
-            return { get finalizedHeight() { assert(); return inventory.finalizedHeight; },
-                get addresses() { assert(); return inventory.addresses; },
-                available: () => call(() => inventory.available(this.heldKeys())), get: key => call(() => inventory.get(key)), visit: take => call(() => inventory.visit(take)),
-                largest: (count, address) => call(() => inventory.largest(count, address)), consolidation: above => call(() => inventory.consolidation(above)),
-                page: query => call(() => inventory.page(query)), close: async () => { stop(); } };
+            this.#coinScan = { client, scan: observed, receive: this.floor("receive"), change: this.floor("change") };
+            return { found: observed, view: this.#coinView(this.#coinInventory, assert, stop), reused: false };
         }
         catch (error) {
             const cache = this.#coinInventory;
             this.#coinInventory = undefined;
             this.#coinChain = undefined;
+            this.#coinScan = undefined;
             await cache?.close().catch(() => { });
             this.#coinCodec?.close();
             this.#coinCodec = undefined;
             stop();
             throw error;
         }
+    }
+    #coinView(inventory, assert, stop) {
+        const call = (work) => this.#trackCoins((async () => {
+            assert();
+            const result = await work();
+            assert();
+            return result;
+        })());
+        return {
+            get finalizedHeight() { assert(); return inventory.finalizedHeight; },
+            get addresses() { assert(); return inventory.addresses; },
+            available: () => call(() => inventory.available(this.heldKeys())),
+            get: (key) => call(() => inventory.get(key)),
+            visit: (take) => call(() => inventory.visit(take)),
+            largest: (count, address) => call(() => inventory.largest(count, address)),
+            consolidation: (above) => call(() => inventory.consolidation(above)),
+            page: (query) => call(() => inventory.page(query)),
+            close: async () => { stop(); },
+        };
     }
     async close() {
         this.#closed = true;

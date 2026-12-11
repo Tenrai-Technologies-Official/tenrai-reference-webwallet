@@ -132,7 +132,7 @@ function queuedMessage(item: Outgoing, status: MessageStatus): ShownMessage {
 }
 
 export function MessengerProvider({ onOpen, children }: { onOpen: () => void; children: ReactNode }) {
-  const { wallet, history, data, sent, track, salvage, incomingPayloads } = useSession();
+  const { wallet, history, data, arriving, sent, track, salvage, incomingPayloads } = useSession();
   const notify = useToast();
   const store = history.messenger;
   // Rebuild sessions when incoming payloads change to drop old frames from memory.
@@ -155,6 +155,12 @@ export function MessengerProvider({ onOpen, children }: { onOpen: () => void; ch
   const latestChats = useRef<Chat[]>([]);
   const latestData = useRef(data);
   latestData.current = data;
+  const finalIds = useMemo(() => [...new Set([
+    ...arriving.filter((entry) => entry.lifecycle === "finalized").map((entry) => entry.transactionId),
+    ...sent.filter((entry) => entry.status?.lifecycle === "finalized").map((entry) => entry.transactionId),
+  ])].slice(0, LATER_READ).join(","), [arriving, sent]);
+  const latestFinalIds = useRef(finalIds);
+  latestFinalIds.current = finalIds;
   const latestSent = useRef(sent);
   latestSent.current = sent;
   const writeQueue = useCallback((next: Outgoing[]) => {
@@ -187,9 +193,15 @@ export function MessengerProvider({ onOpen, children }: { onOpen: () => void; ch
     try {
       do {
         state.again = false;
-        const listed = new Set(latestData.current?.activity.map((entry) => entry.transactionId) ?? []);
-        const list = await messenger.chats({ limit: state.first ? Math.min(history.keep, FIRST_READ) : LATER_READ });
-        state.first = false;
+        const current = latestData.current;
+        const listed = new Set(current?.activity.map((entry) => entry.transactionId));
+        const ids = latestFinalIds.current;
+        const list = await messenger.chats({
+          limit: state.first ? Math.min(history.keep, FIRST_READ) : LATER_READ,
+          ...(!state.first || !current ? { activity: current?.activity.slice(0, LATER_READ) ?? [] } : {}),
+          finalizedIds: ids ? ids.split(",") : [],
+        });
+        if (current) state.first = false;
         if (!state.alive) {
           return;
         }
@@ -214,10 +226,10 @@ export function MessengerProvider({ onOpen, children }: { onOpen: () => void; ch
 
   const loadedAt = data?.loadedAt;
   useEffect(() => {
-    if (active && loadedAt !== undefined) {
+    if (active && (loadedAt !== undefined || finalIds)) {
       void readChats();
     }
-  }, [active, loadedAt, attempt, readChats]);
+  }, [active, loadedAt, finalIds, attempt, readChats]);
 
   const pumping = useRef(false);
   const waitingForCoins = useRef(new WeakMap<Outgoing, CoinWait>());

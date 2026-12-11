@@ -18,7 +18,7 @@ const API_SUBMISSIONS_PER_SECOND = 2;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 function callLimits(options) {
-    return { signal: options?.signal, timeoutMillis: options?.timeoutMillis, maxResponseBytes: options?.maxResponseBytes };
+    return { signal: options?.signal, priority: options?.priority, timeoutMillis: options?.timeoutMillis, maxResponseBytes: options?.maxResponseBytes };
 }
 export class Transport {
     base;
@@ -161,7 +161,7 @@ export class Transport {
             headers.set(NONCE_HEADER, nonce);
         }
         const lane = request.repeat === "refusals" ? this.#submissions : this.#reads;
-        const release = await lane.enter(signal).catch((error) => { if (signal.aborted)
+        const release = await lane.enter(signal, request.priority).catch((error) => { if (signal.aborted)
             throw interrupted(); throw error; });
         let response;
         let bytes;

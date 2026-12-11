@@ -56,9 +56,11 @@ export class Wallet {
     #open = new Map();
     #addresses;
     #publicState;
+    #recentPublicCoins;
     #publicEvidence;
     constructor(wasm, root, options) {
         this.#wasm = wasm;
+        this.#recentPublicCoins = options.recentPublicCoins === true;
         attachFinalityGuard(root, options.finalityStore);
         this.network = options.network;
         this.account = options.account ?? 0;
@@ -67,6 +69,7 @@ export class Wallet {
         this.#publicState = { wasm, network: this.network, keys: this.#keys, open: this.#open, pending: this.#pending,
             assertOpen: () => this.#requirePrivateRestored(), session: () => this.#privateJournal, journal: () => this.#publicJournal,
             save: () => this.#savePublic(), beforeSubmit: until => this.#publicEvidence.ready(until), scan: (client) => this.#addresses.scan(client), openCoins: (client, found) => this.#addresses.openCoins(client, found), resend: (client) => this.resend(client),
+            paymentCoins: (client, anchor) => this.#addresses.paymentCoins(client, anchor),
             closed: () => this.#closed, failRestore: () => { this.#privateRestoreFailed = true; },
             claimOwned: (id, keys, until) => this.#reservations.claimOwned(id, keys, until),
             releaseOwned: (id, keys) => this.#reservations.releaseOwned(id, keys) };
@@ -385,36 +388,51 @@ export class Wallet {
                 throw new TenraiWalletError("the amount must be a positive bigint of atoms", "invalid");
             }
         }
-        const context = await this.#context(client, request);
-        try {
-            if (payments.length > context.rules.maxOutputs - 1) {
-                throw new TenraiWalletError(`one transfer pays at most ${context.rules.maxOutputs - 1} recipients next to its change`, "too-many-outputs");
+        const useRecent = this.#recentPublicCoins && !request.include?.length;
+        for (let reuseCoins = useRecent;; reuseCoins = false) {
+            const context = await publicContext(this.#publicState, client, request, { foreground: true, reuseCoins });
+            try {
+                if (payments.length > context.rules.maxOutputs - 1) {
+                    throw new TenraiWalletError(`one transfer pays at most ${context.rules.maxOutputs - 1} recipients next to its change`, "too-many-outputs");
+                }
+                const outputs = payments.map((payment) => ({ address: context.protocol.parseAddress(payment.to), amount: payment.amount }));
+                if (new Set(outputs.map((output) => output.address)).size !== outputs.length) {
+                    throw new TenraiWalletError("a recipient appears twice", "invalid");
+                }
+                if ((request.include?.length ?? 0) > 8)
+                    throw new TenraiWalletError("At most 8 required inputs are supported.", "invalid");
+                const include = await Promise.all((request.include ?? []).map(async (wanted) => {
+                    const coin = await context.inventory.get(wanted.transactionId + ":" + wanted.outputIndex);
+                    if (!coin || this.#held(coin))
+                        throw new TenraiWalletError("A required input is unavailable.", "invalid");
+                    return coin;
+                }));
+                const planned = await this.#plan(context, {
+                    ...this.#base(context),
+                    include,
+                    payments: outputs,
+                    changeAddress: this.#changeAddress(context),
+                    payloadHex: transferPayloadHex(request.payload, payments.map((payment) => payment.payload), context.rules.maxPayloadBytes),
+                });
+                const amount = outputs.reduce((sum, output) => sum + output.amount, 0n);
+                const validity = { from: context.validFrom, until: context.validUntil };
+                await context.close();
+                for (let attempt = 0; attempt < 2; attempt += 1) {
+                    const certified = await this.#publicEvidence.verifyCoins(client, planned.inputs, context.rules.chainId, validity);
+                    const built = await this.#publicEvidence.atCertifiedHead(certified, context.validUntil, () => this.#finish(context, planned, amount, outputs.length, reserve));
+                    if (built)
+                        return built;
+                }
+                throw new TenraiWalletError("A newer certified cut requires a fresh input proof; prepare the payment again.", "rejected");
             }
-            const outputs = payments.map((payment) => ({ address: context.protocol.parseAddress(payment.to), amount: payment.amount }));
-            if (new Set(outputs.map((output) => output.address)).size !== outputs.length) {
-                throw new TenraiWalletError("a recipient appears twice", "invalid");
+            catch (error) {
+                if (!(context.reusedCoins && error instanceof TenraiWalletError &&
+                    (error.code === "insufficient" || error.code === "compound-needed")))
+                    throw error;
             }
-            if ((request.include?.length ?? 0) > 8)
-                throw new TenraiWalletError("At most 8 required inputs are supported.", "invalid");
-            const include = await Promise.all((request.include ?? []).map(async (wanted) => {
-                const coin = await context.inventory.get(wanted.transactionId + ":" + wanted.outputIndex);
-                if (!coin || this.#held(coin))
-                    throw new TenraiWalletError("A required input is unavailable.", "invalid");
-                return coin;
-            }));
-            const planned = await this.#plan(context, {
-                ...this.#base(context),
-                include,
-                payments: outputs,
-                changeAddress: this.#changeAddress(context),
-                payloadHex: transferPayloadHex(request.payload, payments.map((payment) => payment.payload), context.rules.maxPayloadBytes),
-            });
-            const amount = outputs.reduce((sum, output) => sum + output.amount, 0n);
-            await this.#publicEvidence.verifyCoins(client, planned.inputs, context.rules.chainId);
-            return this.#finish(context, planned, amount, outputs.length, reserve);
-        }
-        finally {
-            await context.close();
+            finally {
+                await context.close();
+            }
         }
     }
     async #operate(client, context, request) {
