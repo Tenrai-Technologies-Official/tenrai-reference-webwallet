@@ -124,7 +124,8 @@ export function Confirm({
         <button type="button" className="btn btn--ghost" onClick={onClose} disabled={busy}>
           Cancel
         </button>
-        <button type="button" className="btn btn--solid" onClick={confirm} disabled={busy || (password && !typed)}>
+        <button type="button" className="btn btn--solid" onClick={confirm} disabled={busy || (password && !typed)} aria-busy={busy}>
+          {busy && <span className="btn-spinner" aria-hidden="true" />}
           {busy ? "Signing…" : action}
         </button>
       </div>

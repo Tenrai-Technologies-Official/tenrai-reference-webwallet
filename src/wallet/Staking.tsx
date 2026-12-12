@@ -93,6 +93,7 @@ export function Staking() {
   const [fee, setFee] = useState<FeeChoice>(AUTO_FEE);
   const [estimate, setEstimate] = useState<StakingEstimate>();
   const [question, setQuestion] = useState<Question>();
+  const [loadingPosition, setLoadingPosition] = useState<string>();
   const [error, setError] = useState<string>();
   const [validatorError, setValidatorError] = useState<string>();
 
@@ -217,7 +218,11 @@ export function Staking() {
   };
 
   const unbond = async (position: StakePositionView) => {
-    const period = await tenrai.address.unbonding(position.owner_address, { limit: 1 }).catch(() => undefined);
+    if (loadingPosition) return;
+    setLoadingPosition(position.position_id);
+    const period = await tenrai.address.unbonding(position.owner_address, { limit: 1 })
+      .catch(() => undefined)
+      .finally(() => setLoadingPosition(undefined));
     const wait: [string, ReactNode][] = period
       ? [
           [
@@ -388,12 +393,14 @@ export function Staking() {
                     </td>
                     <td data-label="">
                       {position.state === "bonded" && (
-                        <button type="button" className="btn btn--ghost btn--small" onClick={() => unbond(position)}>
+                        <button type="button" className="btn btn--ghost btn--small" onClick={() => unbond(position)}
+                          disabled={Boolean(loadingPosition)} aria-busy={loadingPosition === position.position_id}>
+                          {loadingPosition === position.position_id && <span className="btn-spinner" aria-hidden="true" />}
                           Unbond
                         </button>
                       )}
                       {position.state === "withdrawable" && (
-                        <button type="button" className="btn btn--solid btn--small" onClick={() => withdraw(position)}>
+                        <button type="button" className="btn btn--solid btn--small" onClick={() => withdraw(position)} disabled={Boolean(loadingPosition)}>
                           Withdraw
                         </button>
                       )}
