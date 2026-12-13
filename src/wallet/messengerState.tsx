@@ -172,19 +172,22 @@ export function MessengerProvider({ onOpen, children }: { onOpen: () => void; ch
     [writeQueue],
   );
 
-  const reader = useRef({ running: false, again: false, first: true, alive: true });
+  const reader = useMemo(() => ({
+    running: false, again: false, first: true, controller: new AbortController(),
+  }), [messenger, active]);
   useEffect(() => {
-    const state = reader.current;
-    state.alive = true;
-    return () => {
-      state.alive = false;
-    };
-  }, []);
-  useEffect(() => {
-    reader.current.first = true;
-  }, [messenger]);
+    const controller = new AbortController();
+    reader.controller = controller;
+    const cached = active ? messenger.cachedChats() : [];
+    latestChats.current = cached;
+    setChats(cached.length ? cached : undefined);
+    setError(undefined);
+    select(null);
+    return () => controller.abort();
+  }, [reader, messenger, active]);
   const readChats = useCallback(async () => {
-    const state = reader.current;
+    const state = reader;
+    const { signal } = state.controller;
     if (state.running) {
       state.again = true;
       return;
@@ -197,32 +200,35 @@ export function MessengerProvider({ onOpen, children }: { onOpen: () => void; ch
         const listed = new Set(current?.activity.map((entry) => entry.transactionId));
         const ids = latestFinalIds.current;
         const list = await messenger.chats({
+          signal,
           limit: state.first ? Math.min(history.keep, FIRST_READ) : LATER_READ,
-          ...(!state.first || !current ? { activity: current?.activity.slice(0, LATER_READ) ?? [] } : {}),
+          historyUnavailable: current?.complete === false,
+          ...(!state.first || !current?.complete ? { activity: current?.activity.slice(0, LATER_READ) ?? [] } : {}),
           finalizedIds: ids ? ids.split(",") : [],
         });
+        if (signal.aborted) return;
         if (current) state.first = false;
-        if (!state.alive) {
-          return;
-        }
-        history.setFrames(messenger.exportFrames(MAX_KEPT_FRAMES));
+        const saved = await history.setFrames(messenger.exportFrames(MAX_KEPT_FRAMES));
+        if (signal.aborted) return;
         latestChats.current = list;
         setChats(list);
-        setError(undefined);
+        setError(!saved ? "Could not save chat history on this device." :
+          messenger.historyIncomplete && !list.length ? "Earlier chat data is unavailable." : undefined);
         const onChain = new Set(list.flatMap((chat) => [chat.request, ...chat.messages.map((message) => message.transactionId)]));
         // Drop frames that failed validation.
         writeQueue(queue.current.filter((item) => !item.transactionId || !(onChain.has(item.transactionId) || listed.has(item.transactionId))));
-      } while (state.again && state.alive);
+      } while (state.again && !signal.aborted);
     } catch (failure) {
-      if (state.alive) {
+      if (!signal.aborted) {
         // Retry only unread transactions.
         setError(problem(failure));
-        window.setTimeout(() => setAttempt((count) => count + 1), RETRY_MILLIS);
+        window.setTimeout(() => { if (!signal.aborted) setAttempt((count) => count + 1); }, RETRY_MILLIS);
       }
     } finally {
       state.running = false;
+      if (signal.aborted && !state.controller.signal.aborted && state.again) setAttempt((count) => count + 1);
     }
-  }, [messenger, history, writeQueue]);
+  }, [messenger, history, writeQueue, reader]);
 
   const loadedAt = data?.loadedAt;
   useEffect(() => {

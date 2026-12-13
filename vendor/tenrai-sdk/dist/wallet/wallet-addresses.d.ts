@@ -81,6 +81,7 @@ export declare class WalletAddresses {
         height: number;
     }): Promise<CoinRead>;
     close(): Promise<void>;
+    cachedAmounts(after: import("./public-coin-store.ts").PublicAmountCursor): Promise<import("./public-coin-store.ts").PublicLargestCoinPage>;
     /** The largest available outputs, at most 256. Use outputPage to traverse the complete inventory. */
     outputs(client: TenraiClient, options?: {
         limit?: number;

@@ -120,8 +120,8 @@ export class History {
   frames: MessengerFrame[] = [];
   readonly #key: CryptoKey;
   readonly #id: string;
-  #framesKey = "";
-  #framesTimer = 0;
+  #framesReadFailed = false;
+  #framesWriteFailed = false;
   /** Heights whose cut time was asked for this session, found or not. */
   readonly #asked = new Set<number>();
   /** When to ask for a payload again: never if missing, later after a slow answer. */
@@ -148,6 +148,7 @@ export class History {
       const id = hex(new Uint8Array(await crypto.subtle.digest("SHA-256", bits.slice(32))));
       const history = new History(key, id);
       await history.#load(requireEmptyPublic);
+      await history.#loadFrames();
       if (requireEmptyPublic && history.open.length) throw new HistoryRecoveryError("Earlier public transfers remain in this browser history. Download the retained record for explicit recovery before spending; no replacement payment was created.", id, localStorage.getItem(PREFIX + id) ?? "");
       return history;
     } finally {
@@ -219,7 +220,7 @@ export class History {
   }
 
   /** Keeps exported frames; over the size budget the oldest messages go first. */
-  setFrames(frames: MessengerFrame[]): void {
+  async setFrames(frames: MessengerFrame[]): Promise<boolean> {
     let over = frames.reduce((sum, frame) => sum + frame.payloadHex.length, 0) - MAX_FRAME_CHARS;
     const dropped = new Set<number>();
     for (const messagesOnly of [true, false]) {
@@ -231,22 +232,29 @@ export class History {
       });
     }
     const kept = frames.filter((_, index) => !dropped.has(index));
-    const key = `${kept.length}:${kept[0]?.transactionId ?? ""}:${kept.at(-1)?.transactionId ?? ""}`;
-    if (key === this.#framesKey) {
-      return;
+    if (this.#framesReadFailed) return false;
+    if (!this.#framesWriteFailed && kept.length === this.frames.length && kept.every((frame, i) => {
+      const known = this.frames[i]!;
+      return frame.transactionId === known.transactionId && frame.sent === known.sent && frame.height === known.height
+        && frame.to === known.to && frame.payloadHex === known.payloadHex && frame.time === known.time
+        && frame.inputs.length === known.inputs.length && frame.inputs.every((input, j) => input === known.inputs[j]);
+    })) {
+      await this.#writing;
+      return !this.#framesWriteFailed;
     }
-    this.#framesKey = key;
     this.frames = kept;
-    clearTimeout(this.#framesTimer);
-    this.#framesTimer = window.setTimeout(() => {
-      this.#writing = this.#writing.then(() => this.#writeFrames()).catch(() => undefined);
-    }, SAVE_DELAY_MILLIS);
+    this.#writing = this.#writing.then(() => this.#writeFrames()).then(
+      () => { this.#framesWriteFailed = false; },
+      () => { this.#framesWriteFailed = true; },
+    );
+    await this.#writing;
+    return !this.#framesWriteFailed;
   }
 
   /** Off forgets incoming payloads; on lets them be read again. */
   setIncomingPayloads(show: boolean): void {
     if (!show) {
-      this.setFrames(this.frames.filter((frame) => frame.sent));
+      void this.setFrames(this.frames.filter((frame) => frame.sent));
     }
     this.incomingPayloads = show;
     for (const id of [...this.payloads.keys()]) {
@@ -379,7 +387,6 @@ export class History {
         throw new HistoryRecoveryError("The earlier browser history cannot establish that no public payment remains executable. Download its original record for recovery before spending; its bytes were preserved.", this.#id, raw);
       }
     }
-    await this.#loadFrames();
   }
 
   async #loadFrames(): Promise<void> {
@@ -391,8 +398,10 @@ export class History {
       const { iv, data } = JSON.parse(raw) as { iv: string; data: string };
       const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes(iv), additionalData: encoder.encode(`${this.#id}:messenger`) }, this.#key, bytes(data));
       const stored = JSON.parse(new TextDecoder().decode(plain)) as { frames?: unknown };
-      this.frames = Array.isArray(stored.frames) ? (stored.frames.filter((frame) => frame && typeof frame === "object") as MessengerFrame[]) : [];
+      if (!Array.isArray(stored.frames)) throw new Error("Invalid chat record.");
+      this.frames = stored.frames.filter((frame) => frame && typeof frame === "object" && (this.incomingPayloads || frame.sent));
     } catch {
+      this.#framesReadFailed = true;
       this.frames = [];
     }
   }

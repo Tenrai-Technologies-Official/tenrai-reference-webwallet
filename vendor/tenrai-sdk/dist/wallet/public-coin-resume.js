@@ -493,6 +493,12 @@ export class ResumableCoinInventory {
         return available;
     }
     async page(query = {}) { this.#complete(); return this.#store.page(query); }
+    async largestPage(query) {
+        this.#complete();
+        const page = await this.#store.largestPage(query);
+        this.#complete();
+        return page;
+    }
     async visit(take) {
         this.#complete();
         let after;

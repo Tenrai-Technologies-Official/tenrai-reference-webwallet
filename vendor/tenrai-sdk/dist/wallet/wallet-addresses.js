@@ -314,6 +314,16 @@ export class WalletAddresses {
             this.#coinCodec = undefined;
         }
     }
+    async cachedAmounts(after) {
+        await this.#coinTail;
+        const cache = this.#coinInventory;
+        if (this.#closed || !cache || this.#coinRelease)
+            return { coins: [], nextAfter: null };
+        const page = await this.#trackCoins(cache.largestPage({ after, limit: 256 }));
+        if (this.#closed || cache !== this.#coinInventory)
+            return { coins: [], nextAfter: null };
+        return page;
+    }
     /** The largest available outputs, at most 256. Use outputPage to traverse the complete inventory. */
     async outputs(client, options = {}) {
         const limit = options.limit ?? 256;

@@ -1,3 +1,4 @@
+import type { PublicAmountCursor, PublicLargestCoinPage } from "./public-coin-store.ts";
 import type { TenraiClient } from "../client.ts";
 import type { SendRequest, SentTransfer, WalletActivity, WalletOutput } from "./types.ts";
 /** Longest note, accept text and message in bytes, `protocol/messenger-v1.md`. */
@@ -57,6 +58,8 @@ interface MessengerRoot {
 export interface MessengerHost {
     root(): MessengerRoot;
     owns(address: string): boolean;
+    primaryAddress?(): string;
+    cachedAmounts?(after: PublicAmountCursor): Promise<PublicLargestCoinPage>;
     activity(client: TenraiClient, options: {
         limit: number;
     }): Promise<WalletActivity[]>;
@@ -80,8 +83,13 @@ export declare class Messenger {
     chats(options?: {
         limit?: number;
         activity?: readonly WalletActivity[];
+        historyUnavailable?: boolean;
         finalizedIds?: readonly string[];
+        signal?: AbortSignal;
     }): Promise<Chat[]>;
+    /** Decrypt imported frames locally, even when no history service is available. */
+    cachedChats(): Chat[];
+    get historyIncomplete(): boolean;
     /**
      * The finalized frames `chats` has seen, oldest first, for apps that keep chats beyond the activity a node
      * lists; at most `limit`, and past it messages give way before requests and accepts. Frames from others are

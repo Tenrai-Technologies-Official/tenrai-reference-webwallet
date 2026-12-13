@@ -71,6 +71,7 @@ export declare class ResumableCoinInventory {
     get(key: string): Promise<PublicCoin | null>;
     available(heldKeys: ReadonlySet<string>): Promise<bigint>;
     page(query?: PublicCoinQuery): Promise<PublicCoinPage>;
+    largestPage(query: import("./public-coin-store.ts").PublicLargestCoinQuery): Promise<import("./public-coin-store.ts").PublicLargestCoinPage>;
     visit(take: (coin: PublicCoin) => boolean | void): Promise<void>;
     largest(limit: number, address?: string): Promise<PublicCoin[]>;
     consolidation(above?: number): Promise<PublicCoin[]>;

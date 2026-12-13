@@ -1,3 +1,4 @@
+import { recoverFrames, unreadOutputs } from "./messenger-history.js";
 import { TenraiApiError, TenraiNetworkError, TenraiTimeoutError, TenraiWalletError } from "../errors.js";
 import { isChatText, isMessengerPayload } from "./payload.js";
 /** Longest note, accept text and message in bytes, `protocol/messenger-v1.md`. */
@@ -82,6 +83,11 @@ export class Messenger {
     #views = new Map();
     #wire = new Map();
     #frames = new Map();
+    #missing = false;
+    #recovery;
+    #scanned = false;
+    #incomplete = false;
+    #checked = new Set();
     /** @internal */
     constructor(host, client) {
         this.#host = host;
@@ -96,25 +102,50 @@ export class Messenger {
      * or imported; throws the read error when a busy node left some unread, and the next call asks only for those.
      */
     async chats(options = {}) {
-        const activity = options.activity ?? await this.#host.activity(this.#client, { limit: options.limit ?? 500 });
+        const { signal } = options;
+        signal?.throwIfAborted();
+        const limit = options.limit ?? 500;
+        let withoutHistory = options.historyUnavailable === true;
+        let activity = options.activity;
+        if (!activity && !withoutHistory) {
+            try {
+                activity = await this.#host.activity(this.#client, { limit });
+            }
+            catch (failure) {
+                if (!(failure instanceof TenraiApiError && [404, 410, 501, 503].includes(failure.status)))
+                    throw failure;
+                withoutHistory = true;
+            }
+        }
+        activity ??= [];
+        if (withoutHistory && this.#host.cachedAmounts) {
+            const known = (id) => this.#frames.has(id) || this.#views.has(id);
+            const coins = await unreadOutputs((after) => this.#host.cachedAmounts(after), known, () => !signal?.aborted);
+            activity = [...coins.map((coin) => ({
+                    transactionId: coin.transactionId, height: coin.height, received: 1n, spent: 0n, sources: ["regular"],
+                })), ...activity];
+        }
+        signal?.throwIfAborted();
         const finalizedIds = (options.finalizedIds ?? []).slice(0, 128).filter((id) => TRANSACTION_ID.test(id));
         const recent = activity
             // A reward payout carries no frame, a transfer that spent a reward may.
             .filter((entry) => entry.transactionId !== null && !(entry.spent === 0n && !entry.sources.includes("regular")))
             .filter((entry) => (entry.received > entry.spent ? entry.received - entry.spent : entry.spent - entry.received) <= MOST_A_FRAME_MOVES)
             .map((entry) => entry.transactionId);
-        const wanted = [...new Set([...finalizedIds, ...recent])].filter((id) => !this.#views.has(id));
+        const wanted = [...new Set([...finalizedIds, ...recent])].filter((id) => !this.#views.has(id) && !this.#frames.has(id));
         let next = 0;
         let failed;
         const read = async () => {
             for (let id = wanted[next]; id !== undefined; id = wanted[next]) {
                 next += 1;
                 try {
-                    const view = await this.#client.transactions.get(id);
+                    signal?.throwIfAborted();
+                    const view = await this.#client.transactions.get(id, { signal });
                     if (view.transaction_id === id && view.status.lifecycle === "finalized")
                         this.#views.set(id, view);
                 }
                 catch (failure) {
+                    signal?.throwIfAborted();
                     if (later(failure)) {
                         failed ??= failure;
                     }
@@ -129,6 +160,7 @@ export class Messenger {
         if (failed !== undefined) {
             throw failed;
         }
+        signal?.throwIfAborted();
         const owns = (address) => this.#host.owns(address);
         const observed = new Map(this.#frames);
         for (const view of this.#views.values()) {
@@ -148,7 +180,66 @@ export class Messenger {
         if (this.#frames.size > MAX_FRAMES) {
             this.#frames = new Map(kept([...this.#frames.values()], MAX_FRAMES).map((entry) => [entry.transaction, entry]));
         }
+        const current = this.#decode(observed);
+        if (!withoutHistory && !this.#scanned && typeof this.#client.address?.history === "function" && (this.#missing || (!current.length && activity.length >= limit))) {
+            this.#recovery ??= this.#restore(signal).finally(() => { this.#recovery = undefined; });
+            await this.#recovery;
+            signal?.throwIfAborted();
+            return this.cachedChats();
+        }
+        return current;
+    }
+    /** Decrypt imported frames locally, even when no history service is available. */
+    cachedChats() {
+        return this.#decode(this.#frames);
+    }
+    get historyIncomplete() {
+        return this.#incomplete || this.#missing;
+    }
+    async #restore(signal) {
+        const owns = (address) => this.#host.owns(address);
+        const addresses = new Set();
+        for (const frame of this.#frames.values()) {
+            if (frame.sent) {
+                for (const input of frame.inputs)
+                    if (owns(input))
+                        addresses.add(input);
+            }
+            else if (frame.to && owns(frame.to))
+                addresses.add(frame.to);
+        }
+        const primary = this.#host.primaryAddress?.();
+        if (primary)
+            addresses.add(primary);
+        try {
+            for await (const frame of recoverFrames({
+                addresses: [...addresses], owns,
+                known: (id) => this.#frames.has(id) || this.#checked.has(id) || !!this.#views.get(id),
+                checked: (id) => this.#checked.add(id),
+                history: (address, cursor) => this.#client.address.history(address, { limit: 256, cursor, signal }),
+                transaction: (id) => this.#client.transactions.get(id, { signal }),
+                active: () => !signal?.aborted,
+                pause: () => new Promise((resolve) => setTimeout(resolve, 350)),
+            })) {
+                signal?.throwIfAborted();
+                this.#frames.set(frame.transaction, frame);
+            }
+        }
+        catch (error) {
+            signal?.throwIfAborted();
+            if (later(error))
+                throw error;
+            this.#incomplete = true;
+        }
+        signal?.throwIfAborted();
+        if (this.#frames.size > MAX_FRAMES) {
+            this.#frames = new Map(kept([...this.#frames.values()], MAX_FRAMES).map((entry) => [entry.transaction, entry]));
+        }
+        this.#scanned = true;
+    }
+    #decode(observed) {
         const built = JSON.parse(this.#host.root().messengerChats(JSON.stringify([...observed.values()])));
+        this.#missing = !!built.rejected?.some(({ reason }) => reason === "a message for an unknown chat" || reason === "an accept for an unknown request");
         this.#wire.clear();
         return built.chats.map((chat) => {
             this.#wire.set(chat.request, chat);
