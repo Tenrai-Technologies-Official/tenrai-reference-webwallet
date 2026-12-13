@@ -392,7 +392,8 @@ export function Staking() {
                       <Availability position={position} loadedAt={data?.loadedAt ?? Date.now()} />
                     </td>
                     <td data-label="">
-                      {position.state === "bonded" && (
+                      {position.state === "bonded" && position.kind === "self_bond" && "Validator exit required"}
+                      {position.state === "bonded" && position.kind === "delegated" && (
                         <button type="button" className="btn btn--ghost btn--small" onClick={() => unbond(position)}
                           disabled={Boolean(loadingPosition)} aria-busy={loadingPosition === position.position_id}>
                           {loadingPosition === position.position_id && <span className="btn-spinner" aria-hidden="true" />}

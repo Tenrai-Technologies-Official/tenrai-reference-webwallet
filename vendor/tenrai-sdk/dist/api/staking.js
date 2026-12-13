@@ -77,7 +77,7 @@ function checkedValidatorList(value) {
         throw new RangeError("invalid available_position_slots");
     }
     for (const validator of value.validators) {
-        checkedValidator(validator);
+        checkedValidator(validator, availablePositionSlots);
     }
     return document;
 }
@@ -173,7 +173,7 @@ function checkedValidatorUptimeList(value) {
     }
     return document;
 }
-function checkedValidator(value) {
+function checkedValidator(value, globalSlots) {
     if (!isRecord(value)) {
         throw new TypeError("invalid validator");
     }
@@ -195,7 +195,9 @@ function checkedValidator(value) {
     if (typeof value.accepting_delegations !== "boolean") {
         throw new TypeError("invalid validator accepting_delegations");
     }
-    if (value.accepting_delegations !== (state === "eligible" && livePositions < positionCapacity)) {
+    const eligible = state === "eligible" && livePositions < positionCapacity;
+    // Only list responses include the global position limit.
+    if (value.accepting_delegations ? !eligible || globalSlots === 0 : eligible && globalSlots !== undefined && globalSlots > 0) {
         throw new TypeError("invalid validator accepting_delegations");
     }
     if (typeof value.consensus_public_key !== "string" ||
@@ -230,7 +232,7 @@ function checkedValidator(value) {
         }
         previous = index;
     }
-    if (value.is_active !== (value.inactive_reasons.length === 0)) {
+    if (value.is_active && value.inactive_reasons.length !== 0) {
         throw new TypeError("invalid validator is_active");
     }
 }

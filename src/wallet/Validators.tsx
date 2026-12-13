@@ -44,7 +44,7 @@ export function validatorStatus(validator: ValidatorView): string {
     return "Active";
   }
   const reasons = validator.inactive_reasons.map((reason) => INACTIVE_REASON[reason]);
-  return reasons.length === 0 ? "Inactive" : `Inactive: ${reasons.join(", ")}`;
+  return reasons.length === 0 ? "Outside the committee" : `Inactive: ${reasons.join(", ")}`;
 }
 
 /** Null without uptime data; a missing validator sat in no recent committee. */

@@ -164,8 +164,11 @@ export async function positions(client, owners) {
             if (page.positions.length > 256)
                 throw new TenraiWalletError("A position page exceeds256 rows.", "rejected");
             for (const position of page.positions) {
-                if (!expected.has(position.owner_address) || found.has(position.position_id) || found.size >= 65536)
+                if (!expected.has(position.owner_address) && expected.has(position.reward_address))
+                    continue;
+                if (!expected.has(position.owner_address) || found.has(position.position_id) || found.size >= 65536) {
                     throw new TenraiWalletError("Invalid, repeated or excessive stake positions.", "rejected");
+                }
                 found.set(position.position_id, position);
             }
             const next = page.next_cursor ?? undefined;
