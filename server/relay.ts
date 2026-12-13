@@ -1,6 +1,8 @@
 import { parseAtoms, type TenraiClient, type FinalizedCut, type OutPoint } from "@tenrai/sdk";
 import express, { Router, type Request } from "express";
 
+const FINALITY_BYTES = 6 * 1024 * 1024 + 64 * 1024;
+
 export function walletRelay(tenrai: TenraiClient): Router {
   const node = Router();
   // Proof routes parse their own larger request bodies.
@@ -89,7 +91,7 @@ export function walletRelay(tenrai: TenraiClient): Router {
 
   node.get("/v1/finality/bridge", async (req, res) => {
     const maxLinks = req.query.max_links === undefined ? undefined : (whole(req.query.max_links) ?? -1);
-    res.json(await tenrai.privateTransfers.finalityBridge(text(req.query.after) ?? "", { maxLinks, maxResponseBytes: 2 * 1024 * 1024 }));
+    res.json(await tenrai.privateTransfers.finalityBridge(text(req.query.after) ?? "", { maxLinks, maxResponseBytes: FINALITY_BYTES }));
   });
 
   node.get("/v1/cuts/:height", async (req, res) => {
@@ -101,7 +103,7 @@ export function walletRelay(tenrai: TenraiClient): Router {
   });
 
   node.get("/v1/finality/cuts/:height", async (req, res) => {
-    res.json(await tenrai.privateTransfers.finalizedCutProof(whole(req.params.height) ?? -1, { maxResponseBytes: 2 * 1024 * 1024 }));
+    res.json(await tenrai.privateTransfers.finalizedCutProof(whole(req.params.height) ?? -1, { maxResponseBytes: FINALITY_BYTES }));
   });
 
   node.post("/v1/address/balances", async (req, res) => {

@@ -1,5 +1,5 @@
 import { withFinalityProof } from "./finality-guard.js";
-import { bridgeLinks } from "./private-scan-driver.js";
+import { bridgeLinks, FINALITY_BYTES } from "./private-scan-driver.js";
 /** A separate head-only context never replaces the note scan's authenticated balance. */
 export async function registrationContext(wasm, root, network, account, genesis, client, ownerAuthorization, call, existing) {
     const scan = existing ?? new wasm.PrivateScan(root, network, genesis, account, undefined, undefined);
@@ -83,11 +83,11 @@ async function readHead(scan, client, call, root, network, genesis) {
             await withFinalityProof(root, network, genesis, () => scan.takeAnchor(JSON.stringify(answer)));
         }
         else if (request.kind === "bridge" && typeof request.after === "string") {
-            const answer = await client.privateTransfers.finalityBridge(request.after, { ...call, maxLinks: bridgeLinks(request.max_links), maxResponseBytes: 2 * 1024 * 1024 });
+            const answer = await client.privateTransfers.finalityBridge(request.after, { ...call, maxLinks: bridgeLinks(request.max_links), maxResponseBytes: FINALITY_BYTES });
             await withFinalityProof(root, network, genesis, () => scan.takeBridge(JSON.stringify(answer)));
         }
         else if (request.kind === "cut_proof" && Number.isSafeInteger(request.height)) {
-            const answer = await client.privateTransfers.finalizedCutProof(request.height, call);
+            const answer = await client.privateTransfers.finalizedCutProof(request.height, { ...call, maxResponseBytes: FINALITY_BYTES });
             await withFinalityProof(root, network, genesis, () => scan.takeCutProof(JSON.stringify(answer)));
         }
         else

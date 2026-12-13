@@ -9,7 +9,7 @@ var __rewriteRelativeImportExtension = (this && this.__rewriteRelativeImportExte
 import * as bindings from "../../wasm/tenrai_wasm.js";
 import { TenraiError } from "../errors.js";
 // SHA-256 of the protocol binary in wasm/release.json.
-const WASM_SHA256 = "edb78d746f29641bbed9c402560b5db45954ac49278e6b0913f040b8242f5883";
+const WASM_SHA256 = "ed38ea833c2e532e8c01d37fabd6c7b8d46a936fc73da49e5638bf3450ccdc86";
 const NODE_FS = "node:fs/promises";
 let loading;
 export function protocolBindings(source) {

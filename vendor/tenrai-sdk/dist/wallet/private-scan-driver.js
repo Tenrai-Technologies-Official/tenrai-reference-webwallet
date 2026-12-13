@@ -1,5 +1,6 @@
 import { TenraiApiError, TenraiWalletError } from "../errors.js";
 import { collectInventory, readInventory, writeInventory } from "./private-inventory-runtime.js";
+export const FINALITY_BYTES = 6 * 1024 * 1024 + 64 * 1024;
 function live(context, call) { context.assertOpen(); call.signal?.throwIfAborted(); }
 function notHeld(error) { return error instanceof TenraiApiError && error.status === 404; }
 /** The links the scan asks for in one bridge answer, one when it names none, at most 64. */
@@ -51,7 +52,7 @@ export async function answerPrivateScan(context, request, call) {
             return;
         }
         case "bridge": {
-            const answer = await api.finalityBridge(request.after, { ...call, maxLinks: bridgeLinks(request.max_links), maxResponseBytes: 2 * 1024 * 1024 });
+            const answer = await api.finalityBridge(request.after, { ...call, maxLinks: bridgeLinks(request.max_links), maxResponseBytes: FINALITY_BYTES });
             live(context, call);
             await context.proof(() => scan.takeBridge(JSON.stringify(answer)));
             // Each certified bridge advances a bounded durable frontier even before note recovery starts.
@@ -59,7 +60,7 @@ export async function answerPrivateScan(context, request, call) {
             return;
         }
         case "cut_proof": {
-            const answer = await api.finalizedCutProof(request.height, call);
+            const answer = await api.finalizedCutProof(request.height, { ...call, maxResponseBytes: FINALITY_BYTES });
             live(context, call);
             await context.proof(() => scan.takeCutProof(JSON.stringify(answer)));
             return;

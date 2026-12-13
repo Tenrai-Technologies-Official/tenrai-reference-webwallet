@@ -1,3 +1,4 @@
+import { FINALITY_BYTES } from "./private-scan-driver.js";
 import { validateOwnNoteCommitments } from "./private-send-records.js";
 import { registrationInspectionMetadata } from "./private-registration.js";
 const HASH = /^[0-9a-f]{96}$/;
@@ -149,7 +150,7 @@ export function privateSendEvidence(scan, client, wasm, registration, sources, p
                         throw new TypeError(budgetExhausted ? "statement finality history continues on the next check" : "statement finality history did not make bounded progress");
                     }
                     seen.add(after);
-                    const bridge = await client.privateTransfers.finalityBridge(after, { signal, maxLinks: links, maxResponseBytes: PROOF_BYTES });
+                    const bridge = await client.privateTransfers.finalityBridge(after, { signal, maxLinks: links, maxResponseBytes: FINALITY_BYTES });
                     await verify(() => {
                         if (entry.kind === "private_register")
                             selected.takeRegistrationBridge(JSON.stringify(bridge));
@@ -161,7 +162,7 @@ export function privateSendEvidence(scan, client, wasm, registration, sources, p
                 if (!ready)
                     throw new TypeError("statement finality history is incomplete");
                 const [proof, cut, items] = await Promise.all([
-                    client.privateTransfers.finalizedCutProof(at, { signal, maxResponseBytes: PROOF_BYTES }),
+                    client.privateTransfers.finalizedCutProof(at, { signal, maxResponseBytes: FINALITY_BYTES }),
                     client.cuts.get(at, { signal, maxResponseBytes: CUT_BYTES }),
                     client.privateTransfers.cutItems(at, { signal, maxResponseBytes: ITEMS_BYTES }),
                 ]);

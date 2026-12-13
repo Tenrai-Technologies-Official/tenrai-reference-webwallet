@@ -4,6 +4,7 @@ import type { CallOptions } from "../http.ts";
 import type { PrivateLocalScanStore } from "./private-local-store.ts";
 import type { PrivateInventoryStore } from "./private-inventory-store.ts";
 import { type InventoryScan } from "./private-inventory-runtime.ts";
+export declare const FINALITY_BYTES: number;
 export type PrivateScanRequest = {
     kind: "anchor";
 } | {
