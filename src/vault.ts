@@ -31,11 +31,17 @@ export async function save(secret: Secret, password: string, network: Network, {
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const key = await deriveKey(password, salt);
   assertOpen?.();
-  const sealed = await crypto.subtle.encrypt(
-    { name: "AES-GCM", iv, additionalData: encoder.encode(network) },
-    key,
-    encoder.encode(JSON.stringify(secret)),
-  );
+  const plain = encoder.encode(JSON.stringify(secret));
+  let sealed: ArrayBuffer;
+  try {
+    sealed = await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv, additionalData: encoder.encode(network) },
+      key,
+      plain,
+    );
+  } finally {
+    plain.fill(0);
+  }
   const saved: Saved = { network, salt: base64(salt), iv: base64(iv), sealed: base64(new Uint8Array(sealed)) };
   assertOpen?.();
   localStorage.setItem(KEY, JSON.stringify(saved));
@@ -58,7 +64,11 @@ export async function open(password: string): Promise<{ secret: Secret; network:
   } catch {
     throw new Error("the password is not right");
   }
-  return { secret: JSON.parse(new TextDecoder().decode(plain)) as Secret, network: saved.network };
+  try {
+    return { secret: JSON.parse(new TextDecoder().decode(plain)) as Secret, network: saved.network };
+  } finally {
+    new Uint8Array(plain).fill(0);
+  }
 }
 
 export async function checkPassword(password: string): Promise<void> {
@@ -72,7 +82,13 @@ export function forget(): void {
 }
 
 async function deriveKey(password: string, salt: Uint8Array<ArrayBuffer>): Promise<CryptoKey> {
-  const material = await crypto.subtle.importKey("raw", encoder.encode(password), "PBKDF2", false, ["deriveKey"]);
+  const bytes = encoder.encode(password);
+  let material: CryptoKey;
+  try {
+    material = await crypto.subtle.importKey("raw", bytes, "PBKDF2", false, ["deriveKey"]);
+  } finally {
+    bytes.fill(0);
+  }
   return crypto.subtle.deriveKey(
     { name: "PBKDF2", salt, iterations: ROUNDS, hash: "SHA-256" },
     material,
