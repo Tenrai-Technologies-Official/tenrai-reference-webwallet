@@ -2721,6 +2721,52 @@ dialog::backdrop {
   line-height: 1.15;
 }
 
+.conversion-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.conversion-step {
+  display: grid;
+  grid-template-columns: 1.1rem minmax(0, 1fr);
+  align-items: start;
+  gap: 0.7rem;
+}
+
+.conversion-step .btn-spinner,
+.conversion-step__mark {
+  margin-top: 0.15rem;
+}
+
+.conversion-step__mark {
+  display: grid;
+  place-items: center;
+  width: 1rem;
+  height: 1rem;
+  border: 2px solid color-mix(in srgb, currentColor 25%, transparent);
+  border-radius: 50%;
+  font-size: 0.65rem;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.conversion-step__title {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.conversion-step .note {
+  margin: 0.15rem 0 0;
+}
+
+.conversion-step--next {
+  opacity: 0.6;
+}
+
 .private-notes {
   display: flex;
   flex-direction: column;

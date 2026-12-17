@@ -92,6 +92,20 @@ export declare class Wallet {
     }): Promise<AddressProofDocument>;
     /** Build a transfer review and retain its original signed bytes for `submit` or `exportSigned`. */
     prepare(client: TenraiClient, request: SendRequest): Promise<PreparedTransfer>;
+    /**
+     * A payment of exactly `amount` to this wallet, prepared and not sent: its output is the coin an exact ENTER
+     * spends, and the change stays public. Send `prepared` with `submit`; see `PrivateNotes.beginConversion`.
+     */
+    prepareSplit(client: TenraiClient, amount: bigint): Promise<{
+        prepared: PreparedTransfer;
+        transactionId: string;
+        outputIndex: number;
+        address: string;
+        feeAtoms: bigint;
+        validUntil: number;
+    }>;
+    /** Whether this wallet keeps `transactionId` as sent and not yet settled; a conversion's split waits for it. */
+    transferOpen(transactionId: string): boolean;
     /** Reserve and send the exact transfer prepared by this wallet. */
     submit(client: TenraiClient, prepared: PreparedTransfer): Promise<SentTransfer>;
     /** Export signed bytes after the input reservations commit durably. */

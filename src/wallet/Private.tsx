@@ -1,6 +1,7 @@
 import {UnknownOutcomes} from "./UnknownOutcomes.tsx";
 import { PublishRegistration } from "./PrivateRegistration.tsx";
-import type { ProofKind } from "@tenrai/sdk/wallet";
+import { formatTrai } from "@tenrai/sdk";
+import type { ConversionStep, ProofKind } from "@tenrai/sdk/wallet";
 import { useEffect, useState } from "react";
 import { PasswordField } from "../components/confirm.tsx";
 import { Dialog } from "../components/dialog.tsx";
@@ -14,7 +15,7 @@ import { count, dateTime, shortAddress, trai, traiBrief } from "../format.ts";
 import { problem as problemText } from "../problem.ts";
 import { checkPassword } from "../vault.ts";
 import { estimateText, spokenTime } from "./proofTime.ts";
-import { usePrivate } from "./privateState.tsx";
+import { usePrivate, type PlannedConversion } from "./privateState.tsx";
 import { useSession } from "./session.tsx";
 
 type Way = "send" | "enter" | "exit";
@@ -47,7 +48,8 @@ export function PrivateTab() {
   }, []);
 
   const reserved=result?.reservedAtoms??0n;
-  const ready = usability === "ready" && registered === true && !proof;
+  // A running conversion owns its outputs: no other private spend starts until it ends.
+  const ready = usability === "ready" && registered === true && !proof && !state.conversion;
   const free=result?result.noteCount-result.reservedNoteCount:0n;
   const blocked =
     usability === "other-rules"
@@ -129,6 +131,8 @@ export function PrivateTab() {
           </p>
         )}
 
+        {state.conversion && <ConversionBlock />}
+
         {proof && <ProofBlock />}
 
         <section className="block" aria-labelledby="private-activity-title">
@@ -189,6 +193,78 @@ export function PrivateTab() {
         <PrivateDialog way={dialog} preset={preset} onWay={setDialog} onClose={() => { setDialog(undefined); setPreset(null); }} />
       )}
     </div>
+  );
+}
+
+/** What one step does and what it costs. */
+function stepText(step: ConversionStep): string {
+  const fee = trai(BigInt(step.feeAtoms));
+  if (step.kind === "split") return `Split off ${trai(BigInt(step.valueAtoms))} with a payment to this wallet, fee ${fee}`;
+  if (step.kind === "enter") return `Make ${trai(BigInt(step.amountAtoms))} private, fee ${fee}`;
+  if (step.kind === "transfer") return `Split off a note of ${trai(BigInt(step.amountAtoms))} with a private payment to this wallet, fee ${fee}`;
+  return `Pay ${trai(BigInt(step.amountAtoms))} to the transparent address, fee ${fee}`;
+}
+
+function stepDone(step: ConversionStep): boolean {
+  return step.kind === "transfer" ? step.state === "scanned" : step.state === "final";
+}
+
+/** The running conversion: its steps, where each stands, and what the person may do now. */
+function ConversionBlock() {
+  const state = usePrivate();
+  const conversion = state.conversion;
+  if (!conversion) return null;
+  const current = conversion.steps.findIndex((step) => !stepDone(step));
+  const waiting = state.conversionWaiting;
+  const now = (step: ConversionStep): string => {
+    if (conversion.paused) return "Paused.";
+    if (step.kind === "split") return step.state === "signed" ? "Sending…" : "Waiting for a final cut…";
+    if (step.state === "proving") return "Making the proof on this device…";
+    if (step.state === "sent") return "Waiting for a final cut…";
+    if (step.kind === "transfer" && step.state === "final") return "Reading the new note…";
+    if (waiting === "retry") return `Trying again shortly${state.conversionError ? `: ${state.conversionError}` : "."}`;
+    if (waiting === "wallet") return "Waiting until the wallet has checked its notes…";
+    if (waiting === "proof") return "Waiting for the proof that runs now…";
+    return "Starting…";
+  };
+  const amount = trai(BigInt(conversion.amountAtoms));
+  return (
+    <section className="block" aria-labelledby="private-conversion-title">
+      <h2 id="private-conversion-title" className="block__title">
+        {conversion.direction === "enter" ? `Make ${amount} private` : `Make ${amount} transparent`}
+      </h2>
+      <ol className="conversion-steps">
+        {conversion.steps.map((step, index) => (
+          <li key={index} className={`conversion-step conversion-step--${index < current || current < 0 ? "done" : index === current ? "running" : "next"}`}>
+            {index === current && !conversion.paused ? <span className="btn-spinner" aria-hidden="true" /> : <span className="conversion-step__mark" aria-hidden="true">{index < current ? "✓" : ""}</span>}
+            <div>
+              <p className="conversion-step__title">{stepText(step)}</p>
+              <p className="note">{index < current ? "Done." : index > current ? "Waits for the step before it." : now(step)}</p>
+            </div>
+          </li>
+        ))}
+      </ol>
+      <p className="note">
+        {conversion.paused
+          ? "Paused. Continue to run the next step, or end the conversion here."
+          : "The steps run one after another and go on after a reload or a new login. The wallet stays usable meanwhile."}
+      </p>
+      <div className="actions">
+        {conversion.paused && (
+          <button type="button" className="btn btn--solid" onClick={() => void state.resumeConversion()}>
+            Continue
+          </button>
+        )}
+        {state.canEndConversion && (
+          <button type="button" className="btn btn--ghost" onClick={() => {
+            const what = conversion.direction === "enter" ? "a coin already split off stays transparent in this wallet" : "a note already split off stays private in this wallet";
+            if (window.confirm(`End the conversion here? What its finished steps made stays: ${what}.`)) void state.endConversion();
+          }}>
+            End here
+          </button>
+        )}
+      </div>
+    </section>
   );
 }
 
@@ -323,7 +399,7 @@ function PrivateDialog({ way, preset, onWay, onClose }: { way: Way; preset: { to
   const notify = useToast();
   const [to, setTo] = useState(preset?.to ?? "");
   const [amount, setAmount] = useState(preset?.amount ?? "");
-  const [chosen, setChosen] = useState<number[]>([]);
+
   const [error, setError] = useState("");
   const [review, setReview] = useState<{ rows: [string, string][]; atoms: bigint; memory: string; kind: ProofKind; warning?: string; run: () => Promise<void> }>();
   const [password, setPassword] = useState("");
@@ -333,13 +409,13 @@ function PrivateDialog({ way, preset, onWay, onClose }: { way: Way; preset: { to
   const minimum = BigInt(state.status?.fees.minimum_note_value ?? "0");
   const values = state.freeNotes.map((note) => note.valueAtoms).sort((a, b) => (a > b ? -1 : a < b ? 1 : 0));
   const most = values.length >= 2 ? (values[0] as bigint) + (values[1] as bigint) - fee - minimum : 0n;
-  const exitTotal = state.freeNotes.filter((note) => chosen.includes(note.note)).reduce((sum, note) => sum + note.valueAtoms, 0n);
+  // An EXIT of one or two whole notes needs no split: at most the two largest free notes, less the fee.
+  const exitMost = values.length ? (values[0] as bigint) + (values[1] ?? 0n) - fee : 0n;
 
   const switchTo = (next: Way) => {
     setError("");
     setTo("");
     setAmount("");
-    setChosen([]);
     onWay(next);
   };
 
@@ -348,16 +424,11 @@ function PrivateDialog({ way, preset, onWay, onClose }: { way: Way; preset: { to
     setBusy(true);
     try {
       if (way === "exit") {
-        if (chosen.length < 1 || chosen.length > 2) throw new Error("Choose one or two notes.");
-        if (exitTotal <= fee) throw new Error("These notes hold no more than the fee.");
+        const atoms = atomsOf(amount);
+        if (atoms <= 0n) throw new Error("Enter an amount above zero.");
         const address = to.trim();
-        setReview({
-          rows: [["Type", "Make transparent"], ["To", address], ["Amount", trai(exitTotal - fee)], ["Fee", trai(fee)], ["Total", trai(exitTotal)]],
-          atoms: exitTotal,
-          memory: "1.5",
-          kind: "exit",
-          run: () => state.exit(address, chosen),
-        });
+        if (!address) throw new Error("Enter the transparent address.");
+        reviewConversion(await state.planConvertExit(atoms, address), [["Type", "Make transparent"], ["To", address]]);
         return;
       }
       const atoms = atomsOf(amount);
@@ -368,18 +439,8 @@ function PrivateDialog({ way, preset, onWay, onClose }: { way: Way; preset: { to
       }
       const toRow: [string, string] = ["To", address || "this wallet"];
       if (way === "enter") {
-        // An ENTER has no public change: the review names what of its coins becomes private beyond the amount.
-        const plan = await state.planEnter(atoms, address || undefined);
-        const rest = plan.restAtoms;
-        setReview({
-          rows: [["Type", "Make private"], toRow, ["Amount", trai(atoms)], ["Fee", trai(plan.feeAtoms)],
-            ...(rest > 0n ? [["Also private (rest of the coin)", trai(rest)] as [string, string]] : []), ["Total", trai(atoms + plan.feeAtoms)]],
-          atoms: atoms + plan.feeAtoms,
-          memory: "3.5",
-          kind: "large",
-          ...(rest > 0n ? { warning: `Making coins private gives no transparent change: ${trai(rest)} of this coin also becomes private, as a second note of this wallet. To make only the amount private, first send exactly ${trai(atoms + plan.feeAtoms)} to this wallet's own address, then make the amount private.` } : {}),
-          run: () => state.enter(atoms, address || undefined, rest),
-        });
+        // Exactly the amount becomes private: where no coin holds it and the fee exactly, a split comes first.
+        reviewConversion(await state.planConvertEnter(atoms, address || undefined), [["Type", "Make private"], toRow]);
         return;
       }
       setReview({
@@ -394,6 +455,30 @@ function PrivateDialog({ way, preset, onWay, onClose }: { way: Way; preset: { to
     } finally {
       setBusy(false);
     }
+  };
+
+  /** One review for the whole conversion: every step, every fee, and what stays where it is. */
+  const reviewConversion = (planned: PlannedConversion, head: [string, string][]) => {
+    const fees = planned.steps.reduce((sum, step) => sum + BigInt(step.feeAtoms), 0n);
+    const steps: [string, string][] = planned.steps.length > 1
+      ? [...planned.steps.map((step, index): [string, string] => [`Step ${index + 1} of ${planned.steps.length}`, stepText(step)]), ["Fees together", trai(fees)]]
+      : [["Fee", trai(fees)]];
+    const amount = trai(planned.amountAtoms);
+    const warning = planned.topupAtoms !== null
+      ? `This wallet has one free note and a private payment spends two, so it first makes ${trai(planned.topupAtoms)} private as a second note and then splits off the amount. The rest stays private.`
+      : planned.steps.length > 1
+        ? planned.direction === "enter"
+          ? `No coin holds the amount and the fee exactly, so a payment to this wallet first splits them off: only ${amount} become private, the rest stays transparent.`
+          : `No note holds the amount and the fee exactly, so a private payment to this wallet first splits them off: only ${amount} go out, the rest stays private.`
+        : undefined;
+    setReview({
+      rows: [...head, ["Amount", amount], ...steps, ...(planned.direction === "enter" ? [["Total", trai(planned.amountAtoms + fees)] as [string, string]] : [])],
+      atoms: planned.amountAtoms + fees,
+      memory: planned.steps.length > 1 || planned.direction === "enter" ? "3.5" : "1.5",
+      kind: planned.steps.length > 1 || planned.direction === "enter" ? "large" : "exit",
+      ...(warning ? { warning } : {}),
+      run: () => state.startConversion(planned),
+    });
   };
 
   const approve = async () => {
@@ -478,7 +563,7 @@ function PrivateDialog({ way, preset, onWay, onClose }: { way: Way; preset: { to
         )}
         {way === "enter" && (
           <>
-            <p className="note">Moves transparent coins into private notes. What the coins hold beyond the amount and the fee becomes a note of this wallet.</p>
+            <p className="note">Makes exactly the amount private. When no coin holds the amount and the fee exactly, the wallet first splits them off with a payment to itself; the rest stays transparent.</p>
             <Field label="Amount (TRAI)">
               <input type="text" inputMode="decimal" autoComplete="off" maxLength={48} required value={amount} onChange={(event) => setAmount(event.target.value)} />
             </Field>
@@ -488,28 +573,24 @@ function PrivateDialog({ way, preset, onWay, onClose }: { way: Way; preset: { to
         )}
         {way === "exit" && (
           <>
-            <p className="note">Pays one or two whole notes out to a transparent address, less the fee.</p>
-            {state.freeNotes.length === 0 && <p className="note">This wallet holds no free note.</p>}
-            <PrivateNotePages /><div className="private-notes">
-              {state.freeNotes.map((note) => (
-                <label key={note.note} className="check">
-                  <input
-                    type="checkbox"
-                    checked={chosen.includes(note.note)}
-                    disabled={chosen.length >= 2 && !chosen.includes(note.note)}
-                    onChange={(event) => setChosen((list) => (event.target.checked ? [...list, note.note] : list.filter((entry) => entry !== note.note)))}
-                  />
-                  <span>
-                    Note {count(note.note)}: {trai(note.valueAtoms)}
-                  </span>
-                </label>
-              ))}
-            </div>
+            <p className="note">Pays exactly the amount to a transparent address. When no note holds the amount and the fee exactly, the wallet first splits them off with a private payment to itself; the rest stays private.</p>
+            <Field label="Amount (TRAI)">
+              <input type="text" inputMode="decimal" autoComplete="off" maxLength={48} required value={amount} onChange={(event) => setAmount(event.target.value)} />
+            </Field>
+            <p className="note">
+              {state.freeNotes.length === 0
+                ? "This wallet holds no free note."
+                : `Pays at most ${trai(exitMost > 0n ? exitMost : 0n)} without a split; any smaller amount works too, with a split before it.`}
+            </p>
             <Recipient value={to} onChange={setTo} label="Transparent address" />
-            <button type="button" className="btn btn--ghost" onClick={() => setTo(wallet.address(0))}>
-              Use this wallet's address
-            </button>
-            {chosen.length > 0 && exitTotal > fee && <p className="note">The address receives {trai(exitTotal - fee)}.</p>}
+            <div className="actions">
+              <button type="button" className="btn btn--ghost" onClick={() => setTo(wallet.address(0))}>
+                Use this wallet's address
+              </button>
+              <button type="button" className="btn btn--ghost" onClick={() => setAmount(formatTrai(exitMost > 0n ? exitMost : 0n, { fixed: true }))} disabled={exitMost <= 0n}>
+                Most without a split
+              </button>
+            </div>
           </>
         )}
         {error && (

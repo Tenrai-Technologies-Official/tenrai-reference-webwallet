@@ -3,6 +3,8 @@ import type { Network } from "../types/common.ts";
 export { PrivateNotes, type PrivateCoin, type PrivateNote, type PrivateProofOptions, type PrivateUsability, type PrivateNotesOptions, type PrivateNotesResult, type PrivateNotesStore, } from "./private-notes.ts";
 export type { PublicTransfersStore } from "./public-transfer-journal.ts";
 export type { PrivateKind, PrivateRecord, PrivateSend, PrivateSendOutcome } from "./private-sends.ts";
+export { CONVERSION_RETRY_MILLIS, MAX_CONVERSION_ATTEMPTS, conversionEndable, conversionId, currentConversionStep, stepFinished, } from "./private-conversions.ts";
+export type { ConversionRecord, ConversionStep, ConversionStopReason, ConversionWait, EnterStep, ExitStep, PrivateConversion, SplitStep, TransferStep, } from "./private-conversions.ts";
 export { ProofFailure, browserProver, localProver, nativeProver, proofEstimate, proverThreads, type BrowserProverOptions, type PrivateProver, type ProofEstimate, type ProofFailureKind, type ProofKind, type ProofProgress, type ProveOptions, } from "./prover.ts";
 export { NativeLockSession, type NativeLockBranch, type NativeLockDescriptor, type NativeLockRequest, type NativeLockSpendReview, type SignedNativeLockSpend } from "./native-locks.ts";
 export { TenraiWalletError, type WalletErrorCode } from "../errors.ts";

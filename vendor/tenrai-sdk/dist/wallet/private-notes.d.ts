@@ -6,6 +6,7 @@ import type { TenraiClient } from "../client.ts";
 import type { CallOptions } from "../http.ts";
 import type { Network } from "../types/common.ts";
 import { type PrivateRecord, type PrivateSend, type PrivateSendOutcome } from "./private-sends.ts";
+import { type ConversionRecord, type ConversionWait, type PrivateConversion } from "./private-conversions.ts";
 import type { PrivateProver, ProveOptions } from "./prover.ts";
 import type { Bindings } from "./runtime.ts";
 import { PrivateStoreSession } from "./private-store-session.ts";
@@ -25,9 +26,9 @@ export interface PrivateNotesStore {
         release(): void | Promise<void>;
     }>;
     /** Load a sealed record. Return null for absent sends and throw for unreadable sends. */
-    read(name: "state" | "mark" | "sends"): Promise<Uint8Array | null | undefined>;
+    read(name: "state" | "mark" | "sends" | "conversions"): Promise<Uint8Array | null | undefined>;
     /** Resolve only when the sealed record has durably committed. */
-    write(name: "state" | "mark" | "sends", bytes: Uint8Array): Promise<void>;
+    write(name: "state" | "mark" | "sends" | "conversions", bytes: Uint8Array): Promise<void>;
 }
 export interface PrivateNotesOptions {
     finalityStore?: FinalityGuardStore;
@@ -78,7 +79,7 @@ export declare class PrivateNotes {
     #private;
     private constructor();
     /** @internal */
-    static open(wasm: Bindings, root: InstanceType<Bindings["WalletRoot"]>, network: Network, account: number, client: TenraiClient, options: PrivateNotesOptions, coins?: () => Promise<PrivateCoin[]>, resolved?: (digest: string) => void, existingJournal?: PrivateStoreSession): Promise<PrivateNotes>;
+    static open(wasm: Bindings, root: InstanceType<Bindings["WalletRoot"]>, network: Network, account: number, client: TenraiClient, options: PrivateNotesOptions, coins?: () => Promise<PrivateCoin[]>, resolved?: (digest: string) => void, existingJournal?: PrivateStoreSession, coin?: (key: string) => Promise<PrivateCoin | null>): Promise<PrivateNotes>;
     /** True after the scan releases its keys. Pending ENTER holds remain available. */
     get isClosed(): boolean;
     get address(): string;
@@ -130,12 +131,14 @@ export declare class PrivateNotes {
     /**
      * Move public coins into notes. An ENTER has no public change: what its coins hold beyond the amount and the fee
      * becomes a note of this account. The smallest coin that covers the amount keeps larger coins public; pass the
-     * `restAtoms` that `planEnter` showed, and the ENTER refuses coins that would make more private than that.
+     * `restAtoms` that `planEnter` showed, and the ENTER refuses coins that would make more private than that. With
+     * `coins`, named `transactionId:outputIndex`, it spends exactly those, which must hold the amount and the fee.
      */
     enter(request: {
         amount: bigint;
         to?: string;
         restAtoms?: bigint;
+        coins?: string[];
     }, options: PrivateProofOptions): Promise<PrivateSend>;
     /** Send from two owned notes and return private change to this account. */
     transfer(request: {
@@ -147,6 +150,56 @@ export declare class PrivateNotes {
         to: string;
         notes: number[];
     }, options: PrivateProofOptions): Promise<PrivateSend>;
+    /** The running exact conversion, if one runs. */
+    get conversion(): PrivateConversion | null;
+    /** Finished and stopped conversions, newest first. */
+    get conversionHistory(): ConversionRecord[];
+    /** Why the last attempt of a conversion step failed, while it waits to try again. */
+    get conversionError(): string | null;
+    /**
+     * What an exact ENTER of `amount` needs: coins that hold the amount and the fee exactly, or a split of `split`
+     * atoms to this wallet first; see `Wallet.prepareSplit`.
+     */
+    planExactEnter(request: {
+        amount: bigint;
+        to?: string;
+    }): Promise<{
+        coins: string[];
+    } | {
+        split: bigint;
+    }>;
+    /**
+     * What an exact EXIT of `amount` needs: notes that hold it and the fee exactly; or a private payment to this
+     * account of `transfer` atoms that splits them off; or with one free note first an ENTER of `topup` atoms.
+     */
+    planExactExit(request: {
+        amount: bigint;
+    }): Promise<{
+        notes: number[];
+    } | {
+        transfer: bigint;
+        topup?: bigint;
+    }>;
+    /**
+     * Starts an exact conversion. With a split, `sendSplit` submits it after the conversion is written down, and
+     * `splitPending` tells whether the wallet kept it although the answer was lost.
+     */
+    beginConversion(conversion: PrivateConversion, sendSplit?: () => Promise<unknown>, splitPending?: (transactionId: string) => boolean): Promise<void>;
+    /** Moves the running conversion on: call it after each final cut and when the wallet comes back. */
+    advanceConversion(publicSide: {
+        tip(): number;
+        transactionPending(id: string): boolean;
+        transactionKnown?(id: string): boolean;
+        settled?(row: ConversionRecord): void;
+    }, options: PrivateProofOptions): Promise<{
+        waiting: ConversionWait;
+        done?: ConversionRecord;
+        stopped?: ConversionRecord;
+    }>;
+    /** Lets a paused conversion go on. */
+    resumeConversion(): Promise<void>;
+    /** Ends a conversion between its steps; what its finished steps made stays where it is. */
+    endConversion(): Promise<ConversionRecord | null>;
     /** Retained statements and their input holds. */
     onTheWay(): PrivateSend[];
     /** Settled transactions and received payments, newest first. */

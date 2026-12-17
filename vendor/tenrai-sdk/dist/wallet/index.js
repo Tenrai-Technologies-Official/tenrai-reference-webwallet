@@ -1,6 +1,7 @@
 import { NETWORKS } from "./context.js";
 import { protocolBindings } from "./runtime.js";
 export { PrivateNotes, } from "./private-notes.js";
+export { CONVERSION_RETRY_MILLIS, MAX_CONVERSION_ATTEMPTS, conversionEndable, conversionId, currentConversionStep, stepFinished, } from "./private-conversions.js";
 export { ProofFailure, browserProver, localProver, nativeProver, proofEstimate, proverThreads, } from "./prover.js";
 export { NativeLockSession } from "./native-locks.js";
 export { TenraiWalletError } from "../errors.js";

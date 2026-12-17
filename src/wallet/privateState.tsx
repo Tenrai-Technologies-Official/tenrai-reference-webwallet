@@ -2,8 +2,15 @@ import type { PrivateTransferStatus } from "@tenrai/sdk";
 import {
   ProofFailure,
   browserProver,
+  conversionEndable,
+  conversionId,
   proofEstimate,
   proverThreads,
+  type ConversionRecord,
+  type ConversionStep,
+  type ConversionWait,
+  type PrivateConversion,
+  type PreparedTransfer,
   type PrivateNotes,
   type PrivateRegistrationQuote,
   type PrivateNotesResult,
@@ -78,9 +85,48 @@ export interface PrivateState {
   transfer: (amount: bigint, to: string) => Promise<void>;
   exit: (to: string, notes: number[]) => Promise<void>;
   isRecipient: (address: string) => Promise<boolean>;
+  /** The running exact conversion, what it waits for, and why its last attempt failed. */
+  conversion: PrivateConversion | null;
+  conversionWaiting: ConversionWait;
+  conversionError: string | null;
+  canEndConversion: boolean;
+  /** The steps of an exact ENTER of `amount`; a split among them is prepared, not sent. */
+  planConvertEnter: (amount: bigint, to: string | undefined) => Promise<PlannedConversion>;
+  /** The steps of an exact EXIT of `amount` to `to`. */
+  planConvertExit: (amount: bigint, to: string) => Promise<PlannedConversion>;
+  startConversion: (planned: PlannedConversion) => Promise<void>;
+  resumeConversion: () => Promise<void>;
+  endConversion: () => Promise<void>;
   /** Open the Private tab with an optional payment draft. */
   open: (send?: { to: string; amount: string }) => void;
   takePreset: () => { to: string; amount: string } | null;
+}
+
+/** A reviewed conversion before it starts: its steps, and the prepared split if it has one. */
+export interface PlannedConversion {
+  direction: "enter" | "exit";
+  amountAtoms: bigint;
+  to: string | null;
+  steps: ConversionStep[];
+  split: PreparedTransfer | null;
+  /** With one free note, the small amount an EXIT first makes private as the second note. */
+  topupAtoms: bigint | null;
+}
+
+/** What a finished or stopped conversion tells the person. */
+export function conversionText(row: ConversionRecord): string {
+  const amount = trai(BigInt(row.amountAtoms));
+  if (row.outcome === "done") return row.direction === "enter" ? `${amount} are private now.` : `${amount} went out.`;
+  const reasons: Record<string, string> = {
+    split_not_sent: "the payment that splits off the coin was not sent; nothing moved.",
+    split_expired: "no final cut ran the payment that splits off the coin; nothing moved.",
+    coin_gone: "the coin split off for it is no longer in this wallet.",
+    note_gone: "the note split off for it is no longer free.",
+    amount_changed: "the private fee or the amount changed; start again.",
+    failed: `a step failed three times${row.detail ? `: ${row.detail}` : ""}.`,
+    ended: "you ended it; what the finished steps made stays.",
+  };
+  return `The conversion stopped: ${reasons[row.reason ?? "failed"] ?? row.reason}`;
 }
 
 const PrivateContext = createContext<PrivateState | null>(null);
@@ -126,7 +172,13 @@ export function PrivateProvider({ onOpen, children }: { onOpen: () => void; chil
   const [onTheWay, setOnTheWay] = useState<PrivateSend[]>([]);
   const [recent, setRecent] = useState<PrivateRecord[]>([]);
   const [proof, setProof] = useState<Worked | null>(null);
+  const [conversion, setConversion] = useState<PrivateConversion | null>(null);
+  const [conversionWaiting, setConversionWaiting] = useState<ConversionWait>(null);
+  const [conversionError, setConversionError] = useState<string | null>(null);
+  const [advancingNow, setAdvancingNow] = useState(false);
   const notes = useRef<PrivateNotes | undefined>(undefined);
+  const advancing = useRef(false);
+  const tip = useRef(0);
   const busy = useRef(false);
   const checkedAt = useRef(0);
   const controller = useRef<AbortController | null>(null);
@@ -148,6 +200,8 @@ export function PrivateProvider({ onOpen, children }: { onOpen: () => void; chil
   const showLists = useCallback(() => {
     setOnTheWay(notes.current?.onTheWay() ?? []);
     setRecent(notes.current?.recent() ?? []);
+    setConversion(notes.current?.conversion ?? null);
+    setConversionError(notes.current?.conversionError ?? null);
   }, []);
 
   const unknownPage=useCallback((after?:string,limit=10)=>notes.current?.unknownOutcomes({...(after===undefined?{}:{after}),limit})??Promise.resolve({ids:[],next:null}),[]);
@@ -173,6 +227,7 @@ export function PrivateProvider({ onOpen, children }: { onOpen: () => void; chil
         }
         const read = await open.refresh({ rescan });
         if (notes.current !== open) return;
+        tip.current = Math.max(tip.current, read.height);
         setResult(read);
         setProblem("");
         for (const payment of read.received) notify(`Private payment received: ${trai(BigInt(payment.amountAtoms))}`);
@@ -220,6 +275,8 @@ export function PrivateProvider({ onOpen, children }: { onOpen: () => void; chil
         setAddress(opened.address);
         setUsability(await opened.usability());
         await refresh();
+        // A conversion a reload or a logout cut off goes on from its last written step.
+        if (live && opened.conversion) void advanceConversion();
       } catch (failure) {
         if (live) setProblem(`The private notes cannot be checked here: ${problemText(failure)}`);
       }
@@ -238,6 +295,9 @@ export function PrivateProvider({ onOpen, children }: { onOpen: () => void; chil
       setUsability(undefined);
       setOnTheWay([]);
       setRecent([]);
+      setConversion(null);
+      setConversionWaiting(null);
+      setConversionError(null);
     };
     // The notes open once per wallet and switch.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -247,16 +307,20 @@ export function PrivateProvider({ onOpen, children }: { onOpen: () => void; chil
     if (!on) return undefined;
     const timer = setInterval(() => {
       const open = notes.current;
-      if (!open || document.hidden) return;
-      const waiting = registeringNow.current || open.onTheWay().length > 0;
+      if (!open) return;
+      // A running conversion is moved on with every tick; it only reads the wallet unless a step is due.
+      if (open.conversion) void advanceConversion();
+      if (document.hidden) return;
+      const waiting = registeringNow.current || open.onTheWay().length > 0 || open.conversion !== null;
       if (Date.now() - checkedAt.current >= (waiting ? WAITING_MILLIS : REFRESH_MILLIS)) void refresh();
     }, TICK_MILLIS);
     return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [on, refresh]);
 
   const setEnabled = useCallback(
     (value: boolean) => {
-      if (!value && (controller.current || notes.current?.onTheWay().length)) {
+      if (!value && (controller.current || notes.current?.onTheWay().length || notes.current?.conversion)) {
         notify("A private transaction is still on its way; this can be switched off once it is done.");
         return;
       }
@@ -309,6 +373,83 @@ export function PrivateProvider({ onOpen, children }: { onOpen: () => void; chil
     },
     [notify, showLists, estimate, history],
   );
+
+  /**
+   * Moves the running conversion on. A step that proves shows the proof like any other and can be cancelled, which
+   * pauses the conversion; one run at a time, started again by the next tick.
+   */
+  async function advanceConversion(): Promise<void> {
+    const open = notes.current;
+    if (!open?.conversion || advancing.current || controller.current) return;
+    advancing.current = true;
+    setAdvancingNow(true);
+    const abort = new AbortController();
+    let proving = false;
+    try {
+      const outcome = await open.advanceConversion({
+        tip: () => tip.current,
+        transactionPending: (id) => wallet.transferOpen(id),
+        settled: (row) => notify(conversionText(row)),
+      }, {
+        prover,
+        signal: abort.signal,
+        onProgress: ({ share, elapsedMillis }) => {
+          if (!proving) {
+            proving = true;
+            controller.current = abort;
+            setProof({ share: 0, began: Date.now() - elapsedMillis, checking: false, total: estimate("large").expected * 1000, stage: null, left: null });
+          }
+          setProof((running) => running && advanced({ ...running, stage: { share, at: elapsedMillis } }));
+        },
+      });
+      setConversionWaiting(outcome.waiting);
+      if (outcome.done || outcome.stopped) readWallet();
+    } catch (failure) {
+      notify(`A conversion step could not run: ${problemText(failure)}`);
+    } finally {
+      if (proving) { controller.current = null; setProof(null); }
+      advancing.current = false;
+      setAdvancingNow(false);
+      showLists();
+    }
+  }
+
+  const privateFee = (): bigint => BigInt(status?.fees.transfer_fee ?? "0");
+
+  async function planConvertEnter(amount: bigint, to: string | undefined): Promise<PlannedConversion> {
+    const open = notes.current;
+    if (!open) throw new Error("the private notes are not open");
+    if (open.conversion) throw new Error("A conversion is still running. Let it finish or end it first.");
+    const fee = privateFee();
+    const plan = await open.planExactEnter({ amount, ...(to === undefined ? {} : { to }) });
+    const enter = { kind: "enter" as const, state: "ready" as const, amountAtoms: amount.toString(), feeAtoms: fee.toString(), to: to ?? null, digest: null, attempts: 0 };
+    if ("coins" in plan) return { direction: "enter", amountAtoms: amount, to: to ?? null, steps: [{ ...enter, coins: plan.coins }], split: null, topupAtoms: null };
+    if (plan.split !== amount + fee) throw new Error("The node and this wallet name different private fees; reload the wallet.");
+    // The split is prepared here so that the review names its fee; it is sent only after the review.
+    const split = await wallet.prepareSplit(tenrai, plan.split);
+    return {
+      direction: "enter", amountAtoms: amount, to: to ?? null, split: split.prepared, topupAtoms: null,
+      steps: [
+        { kind: "split", state: "signed", valueAtoms: plan.split.toString(), feeAtoms: split.feeAtoms.toString(), transactionId: split.transactionId,
+          outputIndex: split.outputIndex, address: split.address, validUntil: split.validUntil },
+        { ...enter, coins: [] },
+      ],
+    };
+  }
+
+  async function planConvertExit(amount: bigint, to: string): Promise<PlannedConversion> {
+    const open = notes.current;
+    if (!open) throw new Error("the private notes are not open");
+    if (open.conversion) throw new Error("A conversion is still running. Let it finish or end it first.");
+    const fee = privateFee();
+    const plan = await open.planExactExit({ amount });
+    const exit = { kind: "exit" as const, state: "ready" as const, amountAtoms: amount.toString(), feeAtoms: fee.toString(), to, notes: [] as number[], digest: null, attempts: 0 };
+    if ("notes" in plan) return { direction: "exit", amountAtoms: amount, to, steps: [{ ...exit, notes: plan.notes }], split: null, topupAtoms: null };
+    const transfer = { kind: "transfer" as const, state: "ready" as const, amountAtoms: plan.transfer.toString(), feeAtoms: fee.toString(), digest: null, commitments: [], note: null, attempts: 0 };
+    if (plan.topup === undefined) return { direction: "exit", amountAtoms: amount, to, steps: [transfer, exit], split: null, topupAtoms: null };
+    const topup = await planConvertEnter(plan.topup, undefined);
+    return { direction: "exit", amountAtoms: amount, to, steps: [...topup.steps, transfer, exit], split: topup.split, topupAtoms: plan.topup };
+  }
 
   const reserved = new Set(onTheWay.flatMap((entry) => entry.sources));
   const state: PrivateState = {
@@ -384,6 +525,36 @@ export function PrivateProvider({ onOpen, children }: { onOpen: () => void; chil
       return prove("exit", (options) => open.exit({ to, notes: chosen }, options));
     },
     isRecipient: (recipient) => notes.current?.registered(recipient) ?? Promise.resolve(false),
+    conversion,
+    conversionWaiting,
+    conversionError,
+    canEndConversion: conversionEndable(conversion) && !proof && !advancingNow,
+    planConvertEnter,
+    planConvertExit,
+    startConversion: async (planned) => {
+      const open = notes.current;
+      if (!open) throw new Error("the private notes are not open");
+      const split = planned.split;
+      const started: PrivateConversion = {
+        id: conversionId(), direction: planned.direction, amountAtoms: planned.amountAtoms.toString(), to: planned.to,
+        created: Date.now(), steps: planned.steps, paused: false,
+      };
+      try {
+        await open.beginConversion(started, split ? () => wallet.submit(tenrai, split) : undefined, (id) => wallet.transferOpen(id));
+      } finally { showLists(); }
+      notify("The conversion started. Its steps run one after another.");
+      void advanceConversion();
+    },
+    resumeConversion: async () => {
+      await notes.current?.resumeConversion();
+      showLists();
+      void advanceConversion();
+    },
+    endConversion: async () => {
+      const row = await notes.current?.endConversion();
+      showLists();
+      if (row) notify(conversionText(row));
+    },
     open: (send) => {
       preset.current = send ?? null;
       onOpen();
