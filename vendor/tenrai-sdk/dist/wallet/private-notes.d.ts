@@ -115,10 +115,27 @@ export declare class PrivateNotes {
     register(quote: PrivateRegistrationQuote): Promise<PrivateSend>;
     /** Check the node rules and security qualification for private spending. */
     usability(): Promise<PrivateUsability>;
-    /** Move public coins into notes, with any change returning to this account. */
+    /**
+     * What an ENTER of `amount` would spend and what of it becomes private beyond the amount: an ENTER has no
+     * public change, so the rest of its coins becomes a note of this account. Show the rest before `enter`.
+     */
+    planEnter(request: {
+        amount: bigint;
+        to?: string;
+    }): Promise<{
+        spentAtoms: bigint;
+        restAtoms: bigint;
+        feeAtoms: bigint;
+    }>;
+    /**
+     * Move public coins into notes. An ENTER has no public change: what its coins hold beyond the amount and the fee
+     * becomes a note of this account. The smallest coin that covers the amount keeps larger coins public; pass the
+     * `restAtoms` that `planEnter` showed, and the ENTER refuses coins that would make more private than that.
+     */
     enter(request: {
         amount: bigint;
         to?: string;
+        restAtoms?: bigint;
     }, options: PrivateProofOptions): Promise<PrivateSend>;
     /** Send from two owned notes and return private change to this account. */
     transfer(request: {

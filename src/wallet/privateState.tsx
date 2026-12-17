@@ -72,7 +72,9 @@ export interface PrivateState {
   proof: Worked | null;
   estimate: (kind: ProofKind) => ProofEstimate;
   cancel: () => void;
-  enter: (amount: bigint, to: string | undefined) => Promise<void>;
+  /** What an ENTER would spend and what of it becomes private beyond the amount; an ENTER has no public change. */
+  planEnter: (amount: bigint, to: string | undefined) => Promise<{ spentAtoms: bigint; restAtoms: bigint; feeAtoms: bigint }>;
+  enter: (amount: bigint, to: string | undefined, restAtoms: bigint) => Promise<void>;
   transfer: (amount: bigint, to: string) => Promise<void>;
   exit: (to: string, notes: number[]) => Promise<void>;
   isRecipient: (address: string) => Promise<boolean>;
@@ -361,10 +363,15 @@ export function PrivateProvider({ onOpen, children }: { onOpen: () => void; chil
     proof,
     estimate,
     cancel: () => controller.current?.abort(),
-    enter: (amount, to) => {
+    planEnter: (amount, to) => {
+      const open = notes.current;
+      if (!open) return Promise.reject(new Error("the private notes are not open"));
+      return open.planEnter({ amount, ...(to === undefined ? {} : { to }) });
+    },
+    enter: (amount, to, restAtoms) => {
       const open = notes.current;
       if (!open) throw new Error("the private notes are not open");
-      return prove("large", (options) => open.enter({ amount, ...(to === undefined ? {} : { to }) }, options));
+      return prove("large", (options) => open.enter({ amount, restAtoms, ...(to === undefined ? {} : { to }) }, options));
     },
     transfer: (amount, to) => {
       const open = notes.current;

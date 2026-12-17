@@ -325,7 +325,7 @@ function PrivateDialog({ way, preset, onWay, onClose }: { way: Way; preset: { to
   const [amount, setAmount] = useState(preset?.amount ?? "");
   const [chosen, setChosen] = useState<number[]>([]);
   const [error, setError] = useState("");
-  const [review, setReview] = useState<{ rows: [string, string][]; atoms: bigint; memory: string; kind: ProofKind; run: () => Promise<void> }>();
+  const [review, setReview] = useState<{ rows: [string, string][]; atoms: bigint; memory: string; kind: ProofKind; warning?: string; run: () => Promise<void> }>();
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -367,12 +367,27 @@ function PrivateDialog({ way, preset, onWay, onClose }: { way: Way; preset: { to
         throw new Error("This address has no private account yet; its owner must publish it first.");
       }
       const toRow: [string, string] = ["To", address || "this wallet"];
+      if (way === "enter") {
+        // An ENTER has no public change: the review names what of its coins becomes private beyond the amount.
+        const plan = await state.planEnter(atoms, address || undefined);
+        const rest = plan.restAtoms;
+        setReview({
+          rows: [["Type", "Make private"], toRow, ["Amount", trai(atoms)], ["Fee", trai(plan.feeAtoms)],
+            ...(rest > 0n ? [["Also private (rest of the coin)", trai(rest)] as [string, string]] : []), ["Total", trai(atoms + plan.feeAtoms)]],
+          atoms: atoms + plan.feeAtoms,
+          memory: "3.5",
+          kind: "large",
+          ...(rest > 0n ? { warning: `Making coins private gives no transparent change: ${trai(rest)} of this coin also becomes private, as a second note of this wallet. To make only the amount private, first send exactly ${trai(atoms + plan.feeAtoms)} to this wallet's own address, then make the amount private.` } : {}),
+          run: () => state.enter(atoms, address || undefined, rest),
+        });
+        return;
+      }
       setReview({
-        rows: [["Type", way === "send" ? "Send privately" : "Make private"], toRow, ["Amount", trai(atoms)], ["Fee", trai(fee)], ["Total", trai(atoms + fee)]],
+        rows: [["Type", "Send privately"], toRow, ["Amount", trai(atoms)], ["Fee", trai(fee)], ["Total", trai(atoms + fee)]],
         atoms: atoms + fee,
         memory: "3.5",
         kind: "large",
-        run: way === "send" ? () => state.transfer(atoms, address) : () => state.enter(atoms, address || undefined),
+        run: () => state.transfer(atoms, address),
       });
     } catch (failure) {
       setError(problemText(failure));
@@ -407,6 +422,11 @@ function PrivateDialog({ way, preset, onWay, onClose }: { way: Way; preset: { to
           You can cancel it until it is done.
         </p>
         <Facts rows={review.rows} />
+        {review.warning && (
+          <p className="note" role="alert">
+            {review.warning}
+          </p>
+        )}
         {asks(review.atoms) && <PasswordField value={password} onChange={setPassword} onEnter={() => void approve()} />}
         {error && (
           <p className="form-error" role="alert">
