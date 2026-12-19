@@ -119,7 +119,7 @@ export function walletRelay(tenrai: TenraiClient): Router {
   });
 
   node.get("/v1/address/:address/utxos", async (req, res) => {
-    res.json(await tenrai.address.utxos(req.params.address, page(req)));
+    res.json(await tenrai.address.utxos(req.params.address, { ...page(req), after: text(req.query.after) }));
   });
 
   // Coin recovery reads changes between the two cuts in ascending order.

@@ -68,6 +68,7 @@ test("the relay passes the routes the SDK's coins, sends, scan and staking take,
   await passed("history ranges", post("/v1/address/history-range", ranges));
   await passed("one range", get(`/v1/address/${OWNER}/history?after_height=3&at_height=40&limit=200`));
   await passed("history", get(`/v1/address/${OWNER}/history?limit=20`));
+  await passed("further outputs", get(`/v1/address/${OWNER}/utxos?limit=256&after=${"88".repeat(52)}`));
   await passed("presence", post("/v1/proofs/utxo-presence", { api_version: 1, anchor: ANCHOR, outpoints: [OUTPOINT] }));
   await passed("spend keys", get(`/v1/private/nullifier-keys?at_height=40&after=${"77".repeat(48)}&limit=512`));
   await passed("validator", get(`/v1/staking/validators/${VALIDATOR}`));
@@ -76,6 +77,7 @@ test("the relay passes the routes the SDK's coins, sends, scan and staking take,
     { method: "POST", path: "/v1/address/history-range", query: {}, body: ranges },
     { method: "GET", path: `/v1/address/${OWNER}/history`, query: { limit: "200", after_height: "3", at_height: "40" }, body: undefined },
     { method: "GET", path: `/v1/address/${OWNER}/history`, query: { limit: "20" }, body: undefined },
+    { method: "GET", path: `/v1/address/${OWNER}/utxos`, query: { after: "88".repeat(52), limit: "256" }, body: undefined },
     { method: "POST", path: "/v1/proofs/utxo-presence", query: {}, body: { api_version: 1, anchor: ANCHOR, outpoints: [OUTPOINT] } },
     { method: "GET", path: "/v1/private/nullifier-keys", query: { at_height: "40", after: "77".repeat(48), limit: "512" }, body: undefined },
     { method: "GET", path: `/v1/staking/validators/${VALIDATOR}`, query: {}, body: undefined },
@@ -93,13 +95,14 @@ test("the relay passes the routes the SDK's coins, sends, scan and staking take,
   for (const path of [
     `/v1/address/${OWNER}/history?after_height=x&at_height=40`,
     `/v1/address/${OWNER}/history?after_height=50&at_height=40`,
+    `/v1/address/${OWNER}/utxos?after=xyz`,
     "/v1/private/nullifier-keys?limit=5",
     "/v1/private/nullifier-keys?at_height=40&after=xyz",
     "/v1/staking/validators/x",
   ]) {
     assert.equal((await get(path)).status, 400, path);
   }
-  assert.equal(asked.length, 7);
+  assert.equal(asked.length, 8);
 });
 
 test("the browser SDK receives the reason for an expired history range through the relay", async (t) => {
