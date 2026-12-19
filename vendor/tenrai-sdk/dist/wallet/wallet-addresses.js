@@ -27,6 +27,7 @@ export class WalletAddresses {
     #coinInventory;
     #coinCodec;
     #coinChain;
+    #coinHeight;
     #coinScan;
     #keys;
     coinOptions;
@@ -46,6 +47,7 @@ export class WalletAddresses {
         this.network = network;
         this.account = account;
     }
+    get coinHeight() { return this.#coinHeight; }
     get fingerprint() {
         return this.#keys.root().fingerprint();
     }
@@ -260,6 +262,7 @@ export class WalletAddresses {
             this.#coinInventory = await reopenPublicCoins({ rebuild, previous: this.#coinInventory, source: publicCoinScanSource(client), observed: observations, factory, codec,
                 observe: tracked => freshPublicCoinObservations(client, tracked), held: this.#held, restore, budget: eventLimit, cancelled: () => this.#closed });
             this.#coinChain = info.chain_id;
+            this.#coinHeight = this.#coinInventory.finalizedHeight;
             // Restored far-ahead paths also constrain the change index of this exact planning context.
             if (this.#used)
                 for (const branch of ["receive", "change"])

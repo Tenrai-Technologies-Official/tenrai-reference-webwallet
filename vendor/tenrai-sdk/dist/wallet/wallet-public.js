@@ -8,6 +8,8 @@ import { validatePublicTransfer } from "./public-transfer-journal.js";
 import { ProtocolRules } from "./protocol.js";
 const PRIORITIES = ["minimum", "normal", "priority"];
 const RESEND_MILLIS = 30_000;
+/** Transfers this session closed because a certified proof showed them final. */
+export const closedFinal = new WeakSet();
 export async function resendPublic(state, client) {
     state.assertOpen();
     if (state.open.size === 0) {
@@ -228,6 +230,9 @@ export async function submitPublic(state, client, original) {
         return lifecycle;
     }
     catch (cause) {
+        // It can be final and closed before a lost answer times out.
+        if (closedFinal.has(entry))
+            return "finalized";
         entry.needsReview = true;
         if (!state.closed()) {
             try {

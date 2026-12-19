@@ -10,6 +10,8 @@ import { type PublicTransferJournal } from "./public-transfer-journal.ts";
 import type { Bindings } from "./runtime.ts";
 import type { FeeOptions } from "./types.ts";
 import type { OpenTransfer } from "./wallet.ts";
+/** Transfers this session closed because a certified proof showed them final. */
+export declare const closedFinal: WeakSet<OpenTransfer>;
 export interface PublicWalletState {
     readonly wasm: Bindings;
     readonly network: Network;
@@ -33,6 +35,8 @@ export interface PublicWalletState {
         view: PublicCoinView;
         reused: boolean;
     }>;
+    /** The cut the wallet's coins were last read to. */
+    coinHeight(): number | undefined;
     resend(client: TenraiClient): Promise<string[]>;
     closed(): boolean;
     failRestore(): void;

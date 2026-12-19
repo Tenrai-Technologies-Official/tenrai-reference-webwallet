@@ -3,7 +3,7 @@ import type { Network, OutPoint, UtxoSource } from "../types/common.ts";
 import { type OutcomeAnchor } from "./unknown-outcome.ts";
 import type { Bindings } from "./runtime.ts";
 import type { Coin } from "./plan.ts";
-import type { PublicWalletState } from "./wallet-public.ts";
+import { type PublicWalletState } from "./wallet-public.ts";
 interface Context {
     wasm: Bindings;
     network: Network;

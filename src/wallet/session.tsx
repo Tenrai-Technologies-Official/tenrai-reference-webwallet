@@ -150,14 +150,20 @@ export function SessionProvider({
   const [sent, setSent] = useState<Sent[]>(() => {
     return retainedPublicRows(unfinished(history), wallet.openTransfers());
   });
+  const showOpen = useCallback((activity: ActivityEntry[]) => {
+    const listed = new Set(activity.map((entry) => entry.transactionId));
+    setSent((list) => retainedPublicRows(list.filter((entry) => !listed.has(entry.transactionId)), wallet.openTransfers()));
+  }, [wallet]);
   const resendRunning = useRef(false);
   const resend = useCallback(async () => {
-    if (resendRunning.current || wallet.openTransfers().length === 0) return;
+    const open = wallet.openTransfers();
+    if (resendRunning.current || open.length === 0) return;
     resendRunning.current = true;
     try { await wallet.resend(tenrai); }
     catch { /* The next status poll can retry. */ }
     finally { resendRunning.current = false; }
-  }, [wallet]);
+    if (open.some((entry) => !wallet.transferOpen(entry.transactionId))) showOpen(latest.current?.activity ?? []);
+  }, [wallet, showOpen]);
   useEffect(() => {
     void resend();
     const timer = setInterval(() => void resend(), 30_000);
@@ -332,8 +338,10 @@ export function SessionProvider({
             setData(read);
             setError(undefined);
             void readPayloads();
-            const listed = new Set(read.activity.map((entry) => entry.transactionId));
-            setSent((list) => retainedPublicRows(list.filter((entry) => !listed.has(entry.transactionId)), wallet.openTransfers()));
+            latest.current = read;
+            showOpen(read.activity);
+            // A listed transfer is final, so the wallet can close it now.
+            if (read.activity.some((entry) => entry.transactionId !== null && wallet.transferOpen(entry.transactionId))) void resend();
             if (read.balance.indexedHeight < state.wanted && state.reads < INDEX_READS) {
               state.reads += 1;
               state.again = true;
@@ -354,7 +362,7 @@ export function SessionProvider({
       reread.current = () => {};
       readDetails.current = () => {};
     };
-  }, [wallet, history, issued]);
+  }, [wallet, history, issued, showOpen, resend]);
 
   // Check address changes before refreshing the full wallet.
   useEffect(() => {

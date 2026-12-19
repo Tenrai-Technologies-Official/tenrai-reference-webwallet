@@ -26,6 +26,7 @@ export declare class WalletAddresses {
     readonly network: Network;
     readonly account: number;
     constructor(keys: KeyChain, network: Network, account: number, held: (coin: Coin) => boolean, coinOptions?: Pick<WalletOptions, "publicCoinStore" | "publicCoinMaxCoins" | "publicCoinEventLimit">, wasm?: Bindings, genesis?: () => string | undefined, heldKeys?: () => ReadonlySet<string>);
+    get coinHeight(): number | undefined;
     get fingerprint(): string;
     /** The highest used index of each branch found so far, to keep with the wallet; undefined before the first scan. */
     get usedAddresses(): Readonly<Record<Branch, number>> | undefined;
