@@ -1,6 +1,6 @@
 {
   "name": "@tenrai/sdk",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Client for the Tenrai node API: REST, WebSocket streams and signed responses",
   "license": "Apache-2.0",
   "type": "module",
@@ -42,11 +42,13 @@
     "check": "tsc -p tsconfig.json",
     "test": "node --test \"test/**/*.test.ts\" && npm run test:synthetic",
     "test:synthetic": "node --import ./test/support/synthetic-chain.ts --test \"test/**/*.synthetic.ts\"",
-    "docs": "typedoc",
-    "prepare": "npm run build",
-    "prepack": "npm run check"
+    "docs": "typedoc"
   },
   "homepage": "https://tenrai-technologies.org/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Tenrai-Technologies-Official/tenrai-sdk.git"
+  },
   "publishConfig": {
     "access": "public"
   },
