@@ -971,6 +971,67 @@ svg {
   gap: 0.5rem;
 }
 
+@media (max-width: 600px) {
+  .activity__row {
+    grid-template-columns: 32px minmax(0, 1fr);
+    gap: 0.3rem 0.65rem;
+    padding: 0.85rem;
+    overflow-wrap: anywhere;
+  }
+
+  .activity__icon {
+    grid-area: 1 / 1 / 3 / 2;
+    width: 32px;
+    height: 32px;
+  }
+
+  .activity__main {
+    display: contents;
+  }
+
+  .activity__main > * {
+    grid-column: 1 / -1;
+    min-width: 0;
+  }
+
+  .activity__main > .activity__title {
+    grid-area: 1 / 2;
+  }
+
+  .activity__side {
+    grid-area: 2 / 2;
+    flex-flow: row wrap;
+    align-items: baseline;
+    gap: 0.2rem 0.5rem;
+    min-width: 0;
+  }
+
+  .activity__amount,
+  .activity__status {
+    flex-wrap: wrap;
+    max-width: 100%;
+    white-space: normal;
+  }
+
+  .pager:not([hidden]) {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .pager__page {
+    grid-area: 1 / 1 / 2 / -1;
+    text-align: center;
+  }
+
+  .pager button {
+    min-width: 0;
+    min-height: 40px;
+    padding-inline: 0.25rem;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
 .plus {
   color: var(--ok);
 }
